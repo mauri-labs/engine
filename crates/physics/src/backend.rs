@@ -88,6 +88,13 @@ impl Physics {
     }
 }
 
+fn checked_ray(origin: V3, direction: V3, max: f32) -> Option<Ray> {
+    if !max.is_finite() || max < 0. || !origin.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    Some(Ray::new(origin.into(), unit_direction(direction)?))
+}
+
 #[derive(Default)]
 struct Queue(Mutex<Vec<CollisionEvent>>);
 impl EventHandler for Queue {
@@ -922,16 +929,38 @@ impl Physics {
         options: crate::RayFilter<'_>,
     ) -> Option<(&str, f32)> {
         self.refresh_query();
-        if !max.is_finite() || max < 0. || !origin.iter().all(|v| v.is_finite()) {
-            return None;
-        }
-        let dir = unit_direction(direction)?;
-        let ray = Ray::new(origin.into(), dir);
+        let ray = checked_ray(origin, direction, max)?;
         let filter = self.scene_filter(options);
         let (h, t) = self
             .query
             .cast_ray(&self.bodies, &self.colliders, &ray, max, true, filter)?;
         Some((self.names.get(&h)?.as_str(), t))
+    }
+
+    /// Nearest hit, distance in metres and surface normal in world coordinates.
+    pub fn raycast_with_normal(
+        &mut self,
+        origin: V3,
+        direction: V3,
+        max: f32,
+        options: crate::RayFilter<'_>,
+    ) -> Option<(&str, f32, V3)> {
+        self.refresh_query();
+        let ray = checked_ray(origin, direction, max)?;
+        let filter = self.scene_filter(options);
+        let (h, hit) = self.query.cast_ray_and_get_normal(
+            &self.bodies,
+            &self.colliders,
+            &ray,
+            max,
+            true,
+            filter,
+        )?;
+        Some((
+            self.names.get(&h)?.as_str(),
+            hit.time_of_impact,
+            hit.normal.into(),
+        ))
     }
     pub fn step(&mut self, events: &mut Vec<Contact>) {
         self.pipeline.step(
@@ -1014,6 +1043,15 @@ impl Physics {
             return Err("invalid impulse".into());
         }
         self.bodies[h].apply_impulse(impulse.into(), true);
+        Ok(())
+    }
+    /// Apply an impulse (N·s) at a world-space position (m), including angular response.
+    pub fn impulse_at_point(&mut self, id: &str, impulse: V3, point: V3) -> Result<(), String> {
+        let h = self.dynamic_body_handle(id)?;
+        if !impulse.iter().chain(&point).all(|x| x.is_finite()) {
+            return Err("invalid impulse".into());
+        }
+        self.bodies[h].apply_impulse_at_point(impulse.into(), point.into(), true);
         Ok(())
     }
     pub fn is_sleeping(&self, id: &str) -> Result<bool, String> {

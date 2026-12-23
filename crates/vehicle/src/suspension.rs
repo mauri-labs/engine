@@ -144,11 +144,10 @@ pub fn wheel_step(
     let lateral_slip = dot(v, right);
 
     let mut f_long = controls.throttle * params.max_drive_force;
+    // At rest the brake must not invent a signed force that would reverse the patch.
     if controls.brake > 0.0 && longitudinal_slip.abs() > 1e-8 {
         let oppose = -longitudinal_slip.signum() * controls.brake * params.max_brake_force;
         f_long += oppose;
-    } else if controls.brake > 0.0 {
-        f_long += -controls.brake * params.max_brake_force;
     }
 
     let mut f_lat = -params.lateral_stiffness * lateral_slip;
@@ -408,6 +407,41 @@ mod tests {
         let load = 20_000.0 * 0.05;
         assert_approx(r.normal_load, load, 1.0);
         assert_vec3(r.force, [0.0, load, 0.0], 1.0);
+    }
+
+    #[test]
+    fn braking_at_zero_slip_stays_stationary() {
+        let params = SuspensionParams {
+            spring_rate: 10_000.0,
+            damping_rate: 0.0,
+            rest_length: 0.5,
+            max_compression: 0.2,
+            lateral_stiffness: 5_000.0,
+            friction_coefficient: 10.0,
+            max_drive_force: 0.0,
+            max_brake_force: 2_000.0,
+        };
+        let contact = WheelContact {
+            ground_normal: [0.0, 1.0, 0.0],
+            ray_distance: 0.48,
+            relative_velocity: [0.0, 0.0, 0.0],
+        };
+        let r = wheel_step(
+            &params,
+            flat_axes(),
+            contact,
+            WheelControls {
+                throttle: 0.0,
+                brake: 1.0,
+            },
+        )
+        .unwrap();
+        assert!(r.grounded);
+        assert_approx(r.longitudinal_slip, 0.0, 1e-8);
+        assert_approx(r.longitudinal_force, 0.0, 1e-4);
+        assert_approx(r.lateral_force, 0.0, 1e-4);
+        assert_approx(r.force[0], 0.0, 1e-3);
+        assert_approx(r.force[2], 0.0, 1e-3);
     }
 
     #[test]

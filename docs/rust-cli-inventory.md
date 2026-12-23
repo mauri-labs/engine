@@ -1,6 +1,6 @@
 # Инвентарь CLI / MCP (миграция на mauri)
 
-План — [rust-cli.md](rust-cli.md). Каталог схем — [tools/mauri/catalog.json](../tools/mauri/catalog.json) (**44** имени). Диспетчер — [operations.rs](../tools/mauri/src/operations.rs). Каталог описывает доступные вызовы. [Паритет SDK](feature-parity.md) учитывает глубину реализации по платформам. Это отдельная оценка.
+План — [rust-cli.md](rust-cli.md). Каталог схем — [tools/mauri/catalog.json](../tools/mauri/catalog.json) (**45** имён). Диспетчер — [operations.rs](../tools/mauri/src/operations.rs). Каталог описывает доступные вызовы. [Паритет SDK](feature-parity.md) учитывает глубину реализации по платформам. Это отдельная оценка.
 
 ## Синтаксис
 
@@ -17,12 +17,12 @@ mauri call <name> DIR JSON
 | Проверка | Что подтверждает | Что не подтверждает |
 |---|---|---|
 | [qa/mauri-catalog.py](../qa/mauri-catalog.py) | `catalog.json` ≡ `mauri tools` ≡ MCP `tools/list`; одинаковые отказы на невалидные args через `call` и MCP (пустой PATH) | Поведение на реальных ассетах, Chrome, Cargo, LOD, покрытие всех вариантов параметров |
-| [qa/mauri-pairs.py](../qa/mauri-pairs.py) | Два отдельных проекта и пустой PATH. Сопоставляются JSON, сообщения об ошибках и байты файлов для 22 инструментов | Положительные ветки всех операций, сравнение с прежним хостом и проверка на других ОС |
-| [qa/standalone-release.py](../qa/standalone-release.py) | Копия бинарника: `new`→`validate`→`build`, MCP apply/undo, `serve` dist, без инструментов в PATH | Все 44 операции, 3D/import/route, кросс-платформа |
+| [qa/mauri-pairs.py](../qa/mauri-pairs.py) | Два отдельных проекта и пустой PATH. Сопоставляются JSON, сообщения об ошибках и байты файлов для 23 инструментов | Положительные ветки всех операций, сравнение с прежним хостом и проверка на других ОС |
+| [qa/standalone-release.py](../qa/standalone-release.py) | Копия бинарника: `new`→`validate`→`build`, MCP apply/undo, `serve` dist, без инструментов в PATH | Все 45 операций, 3D/import/route, кросс-платформа |
 | [tests/standalone.rs](../tools/mauri/tests/standalone.rs), [recovery.rs](../tools/mauri/tests/recovery.rs), [interrupt.rs](../tools/mauri/tests/interrupt.rs) | Автономный 2D-цикл и журнал транзакций | Полный набор успешных вызовов по каждой операции |
 | [feature-parity.md](feature-parity.md) | Возможности **игрового SDK** относительно Unity/Godot | Перенос CLI/MCP |
 
-## Карта 44 → Rust
+## Карта 45 → Rust
 
 | Группа | MCP | Модуль |
 |---|---|---|
@@ -32,6 +32,7 @@ mauri call <name> DIR JSON
 | Сцены 3D | `scene_schema` · `scene_inspect` · `scene_apply` · `scene_undo` · `scene_batch` | [author3.rs](../tools/mauri/src/author3.rs) |
 | Планировка | `room_layout` · `building_layout` | [layout.rs](../tools/mauri/src/layout.rs) |
 | Проект / файлы / jobs | `project_info` · `project_new` · `project_recover` · `read_file` · `write_file` · `job_start` · `job_status` · `job_cancel` | [operations.rs](../tools/mauri/src/operations.rs) · [rust_new.rs](../tools/mauri/src/rust_new.rs) · [transaction.rs](../tools/mauri/src/transaction.rs) · [jobs.rs](../tools/mauri/src/jobs.rs) |
+| Эскиз и модель | `asset_landmarks` | [landmarks.rs](../tools/mauri/src/landmarks.rs) · [Пример](forma.md#ориентиры-на-эскизе) |
 | Ассеты / отчёты | `asset_import` · `asset_links` · `asset_pack_skinned` · `asset_pack_rigid` · `frame_report` · `lifetime_report` | [import.rs](../tools/mauri/src/import.rs) · [links.rs](../tools/mauri/src/links.rs) · [outfit.rs](../tools/mauri/src/outfit.rs) · [reports.rs](../tools/mauri/src/reports.rs) |
 | Сборка / UI / native | `game_build` · `game_test` · `game_revision` · `ui_snapshot` · `game_native_capture` | [rust_export.rs](../tools/mauri/src/rust_export.rs) · [rust_wasm.rs](../tools/mauri/src/rust_wasm.rs) · [ui_snapshot.rs](../tools/mauri/src/ui_snapshot.rs) · [native.rs](../tools/mauri/src/native.rs) |
 | Preview-сессия | `game_run` · `game_input` · `game_step` · `game_scene` · `game_inspect` · `game_capture` · `game_camera` · `game_district` · `game_stop` | [browser.rs](../tools/mauri/src/browser.rs) (+ [cdp.rs](../tools/mauri/src/cdp.rs)) |

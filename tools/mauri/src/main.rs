@@ -16,6 +16,7 @@ mod edit;
 mod export;
 mod import;
 mod jobs;
+mod landmarks;
 mod layout;
 mod links;
 mod lod;

@@ -69,6 +69,12 @@ class Pair:
 
 
 def basic(pair):
+    eye = dict(id='eye', pixel=[120, 40], depth=0.5, actual=[0.23, 0.64, 0.5])
+    sketch = dict(origin=[100, 100], pixelsPerMeter=100, points=[eye])
+    result = pair.call('asset_landmarks', sketch)['points'][0]
+    assert result['position'] == [0.2, 0.6, 0.5]
+    assert result['projected'] == [123, 36] and result['errorPx'] == 5
+    pair.reject('asset_landmarks', dict(sketch, points=[eye, eye]))
     assert 'tactics' in pair.call('starter', {})['genres']
     pair.call('project_recover', {})
     source = {'path': 'src/logic.rs', 'content': '// пример\n'}

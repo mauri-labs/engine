@@ -235,6 +235,9 @@ pub fn dispatch(p: &Project, name: &str, args: Value) -> Result<Value> {
     if name == "game_compare" {
         return crate::compare::run(p, &args);
     }
+    if name == "asset_landmarks" {
+        return crate::landmarks::run(&args);
+    }
     if name == "frame_report" {
         return crate::reports::frame(p, &args);
     }

@@ -72,6 +72,10 @@ mod web {
             Ok(Self { render, surface, presentation: Default::default(), inspection_camera: None, scenery: Vec::new() })
         }
         pub fn set_reflections(&mut self,enabled:bool){self.render.set_reflections(enabled);}
+        /// World units. Zero radius restores one tile, zero extent uses full scene depth.
+        pub fn set_shadow_focus(&mut self, radius: f32, extent: f32) {
+            self.render.set_shadow_focus(Some(radius), Some(extent));
+        }
         pub fn set_lightmap_enabled(&mut self,enabled:bool){self.render.set_lightmap_enabled(enabled);}
         pub fn resize(&mut self, w: u32, h: u32) {
             self.render.resize(w, h);

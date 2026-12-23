@@ -47,12 +47,26 @@ pub fn valid_near_shadow_radius(radius: Option<f32>) -> Option<f32> {
     radius.filter(|r| r.is_finite() && *r > 0.)
 }
 
-pub fn plan(
+#[cfg(test)]
+fn plan(
     light: &Lighting,
     near_radius: Option<f32>,
     anchor: Vec3,
     caster_min: Vec3,
     caster_max: Vec3,
+) -> ShadowViews {
+    plan_with_extent(light, near_radius, anchor, caster_min, caster_max, None)
+}
+
+// Optionally bound near depth precision independently of distant scenery.
+// The far projection always includes the full scene.
+pub(crate) fn plan_with_extent(
+    light: &Lighting,
+    near_radius: Option<f32>,
+    anchor: Vec3,
+    caster_min: Vec3,
+    caster_max: Vec3,
+    extent: Option<f32>,
 ) -> ShadowViews {
     let far = light.matrix(caster_min, caster_max);
     let Some(radius) = valid_near_shadow_radius(near_radius) else {
@@ -61,7 +75,14 @@ pub fn plan(
             ..ShadowViews::default()
         };
     };
-    let near = near_matrix(light, anchor, radius, caster_min, caster_max);
+    let (lo, hi) = match valid_near_shadow_radius(extent) {
+        Some(size) => {
+            let half = Vec3::splat(size.max(radius));
+            (anchor - half, anchor + half)
+        }
+        None => (caster_min, caster_max),
+    };
+    let near = near_matrix(light, anchor, radius, lo, hi);
     ShadowViews {
         far,
         near,
@@ -74,6 +95,18 @@ pub fn plan(
             Vec3::ZERO
         },
     }
+}
+
+/// Conservative clip bounds of an unskinned local sphere in an orthographic
+/// tile. Test in light space so off-camera objects can still cast shadows.
+pub(crate) fn intersects_tile(matrix: Mat4, center: Vec3, radius: f32) -> bool {
+    let p = matrix.transform_point3(center);
+    let extent = (matrix.x_axis.truncate().abs()
+        + matrix.y_axis.truncate().abs()
+        + matrix.z_axis.truncate().abs())
+        * radius;
+    (p + extent).cmpge(Vec3::new(-1., -1., 0.)).all()
+        && (p - extent).cmple(Vec3::ONE).all()
 }
 
 /// World-unit size of one near-tile texel for a given radius.
@@ -238,6 +271,30 @@ mod tests {
         let inv = orient.inverse();
         let origin = inv.transform_point3(Vec3::ZERO);
         (inv.transform_point3(Vec3::X) - origin).normalize_or_zero()
+    }
+
+    #[test]
+    fn optional_near_extent_keeps_far_view_and_restores_depth_precision() {
+        let light = Lighting::default();
+        let a = Vec3::new(22., 1., -10.);
+        let bounds = Vec3::splat(1000.);
+        let full = plan(&light, Some(20.), a, -bounds, bounds);
+        let local = plan_with_extent(&light, Some(20.), a, -bounds, bounds, Some(48.));
+        assert_eq!(full.far, local.far);
+        assert_eq!(local.near, near_matrix(&light, a, 20., a - 48., a + 48.));
+        assert_eq!(full, plan_with_extent(&light, Some(20.), a, -bounds, bounds, Some(f32::NAN)));
+        let delta = |m: Mat4| m.transform_vector3(Vec3::from(light.direction)).z.abs();
+        assert!(delta(local.near) > 10. * delta(full.near));
+    }
+
+    #[test]
+    fn tile_culling_keeps_partial_and_scaled_casters() {
+        let model = Mat4::from_translation(Vec3::new(1.5, 0., 0.5))
+            * Mat4::from_scale(Vec3::new(2., 1., 1.));
+        assert!(intersects_tile(model, Vec3::ZERO, 0.26));
+        assert!(!intersects_tile(model, Vec3::ZERO, 0.24));
+        assert!(!intersects_tile(Mat4::IDENTITY, -Vec3::Z, 0.9));
+        assert!(intersects_tile(Mat4::IDENTITY, Vec3::Z, 0.1));
     }
 
     #[test]

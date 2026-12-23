@@ -235,6 +235,7 @@ pub struct Renderer {
     costs: Vec<ModelCost>,
     shadow: Shadow,
     near_shadow_radius: Option<f32>,
+    near_shadow_extent: Option<f32>,
     near_shadow_globals: Option<(Buffer, BindGroup)>,
     shadow_cascade_tiles: u32,
     local_shadow_light: Option<usize>,
@@ -612,6 +613,7 @@ impl Renderer {
             white,
             shadow,
             near_shadow_radius: None,
+            near_shadow_extent: None,
             near_shadow_globals: None,
             shadow_cascade_tiles: 0,
             local_shadow_light: None,
@@ -946,6 +948,13 @@ impl Renderer {
     }
     /// Opt-in near directional shadow tile radius in world units. `None` or invalid values keep a single full-scene shadow map.
     pub fn set_near_shadow_radius(&mut self, radius: Option<f32>) {
+        self.set_shadow_focus(radius, None);
+    }
+    /// Focus the near sun tile on the camera target. Optional world-space half
+    /// extent bounds its depth fit for scenes with a distant backdrop. Choose
+    /// enough room for tall off-camera casters. The far tile is unaffected.
+    pub fn set_shadow_focus(&mut self, radius: Option<f32>, extent: Option<f32>) {
+        self.near_shadow_extent = cascades::valid_near_shadow_radius(extent);
         self.near_shadow_radius = cascades::valid_near_shadow_radius(radius);
         // Each tile needs distinct bindings. Both passes execute after queue writes.
         if self.near_shadow_radius.is_some() {
@@ -1245,12 +1254,13 @@ impl Renderer {
         } else {
             self.local_shadow_globals = None;
         }
-        let mut shadow_views = cascades::plan(
+        let mut shadow_views = cascades::plan_with_extent(
             &frame.lighting,
             self.near_shadow_radius,
             target,
             lo,
             hi,
+            self.near_shadow_extent,
         );
         if local_views.is_some() {
             shadow_views.local_light = self.local_shadow_light;
@@ -1386,7 +1396,7 @@ impl Renderer {
 
             let side = cascades::SHADOW_MAP_SIDE as f32;
             let tile = side * cascades::TILE_WIDTH;
-            let mut draw_tile = |(buffer, bind): &(Buffer, BindGroup), light_vp, x, y, width, height| {
+            let mut draw_tile = |(buffer, bind): &(Buffer, BindGroup), light_vp, x, y, width, height, cull: bool| {
                 let shadow_globals = frame.lighting.globals(light_vp, eye, false, &shadow_views);
                 self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&shadow_globals));
                 pass.set_bind_group(0, bind, &[]);
@@ -1401,6 +1411,14 @@ impl Renderer {
                     }
                     if k.0 < 2 && d.casts_shadow {
                         let mesh = &d.model.meshes[d.mesh];
+                        // Instance groups share a draw. Discard only if all rigid
+                        // casters miss this tile, never on camera visibility.
+                        if cull && d.palette == 0 && !draws[start..end].iter().any(|item| {
+                            cascades::intersects_tile(light_vp * item.matrix, mesh.center, mesh.radius)
+                        }) {
+                            start = end;
+                            continue;
+                        }
                         let mat = &d.model.mats[mesh.mat];
                         pass.set_bind_group(1, &mat.bind, &[]);
                         pass.set_bind_group(2, &self.palettes[d.palette].1, &[]);
@@ -1423,17 +1441,17 @@ impl Renderer {
             };
             let sun_height = if local_views.is_some() { side * 0.5 } else { side };
             if let Some(near) = &self.near_shadow_globals {
-                draw_tile(near, shadow_views.near, 0., 0., tile, sun_height);
-                draw_tile(&self.shadow.globals, shadow_views.far, tile, 0., tile, sun_height);
+                draw_tile(near, shadow_views.near, 0., 0., tile, sun_height, true);
+                draw_tile(&self.shadow.globals, shadow_views.far, tile, 0., tile, sun_height, false);
             } else {
-                draw_tile(&self.shadow.globals, shadow_views.far, 0., 0., side, sun_height);
+                draw_tile(&self.shadow.globals, shadow_views.far, 0., 0., side, sun_height, false);
             }
             if let (Some(views), Some(bindings)) = (local_views, &self.local_shadow_globals) {
                 let face = side * 0.25;
                 for (i, (view, binding)) in views.into_iter().zip(bindings).enumerate() {
                     let x = (i % 4) as f32 * face;
                     let y = sun_height + (i / 4) as f32 * face;
-                    draw_tile(binding, view, x, y, face, face);
+                    draw_tile(binding, view, x, y, face, face, false);
                 }
             }
         }

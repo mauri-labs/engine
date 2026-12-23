@@ -8,6 +8,7 @@ workspace resolves its internal dependencies through relative paths.
 | engine-foundation | V3 and environment data shared by lower layers |
 | engine-time | DT and FixedClock. Simulation uses seconds and 60 fixed steps per second. The presentation clock caps catch-up at eight steps. |
 | engine-physics | BodyInput, Physics, collision::StaticCollision. No world, networking or GPU required. Disable default features for schema types alone. |
+| mauri-vehicle | Optional four-wheel dynamics and presets. Enable `physics` for the fixed-ground adapter. |
 | engine-character | MotorInput → Motor::tick → Motion. SurfaceMotor uses a support callback. PhysicsMotor uses a Kinematics implementation. |
 | engine-navigation | Navigation and height surfaces. Core owns live agents and sends obstacle bounds. |
 | engine-animation | Skeletal animation, transitions, reach and crowd data. GPU support is optional. |
@@ -39,9 +40,42 @@ ticks. See the [tests](../crates/character/src/lib.rs).
 Match clients import multiplayer_client::Session from the external
 [Multiplayer SDK](arena.md). Core has no transport feature.
 
+## Vehicle dynamics
+
+[mauri-vehicle](../crates/vehicle/src/lib.rs) depends only on glam by default.
+Use `Config::default()` for rear drive or `Config::front_drive()` for front drive.
+`Car::new` checks the supplied parameters. Keep one Car per chassis. X points
+right, Y up, −Z forward. Distances are metres, forces newtons. Wheel order is
+front left, front right, rear left, rear right. `Car::step` accepts contact
+samples and returns wheel forces. The single-wheel function now lives in
+`mauri_vehicle::suspension`.
+
+Use `Car::retune` between simulation steps to replace validated tunables
+while preserving wheel angles and steering within the new range. Mass,
+gravity, wheel geometry and rest length are fixed for the chassis. The
+static suspension sag determines spring stiffness. The optional
+`Config::max_drive_power` limits mechanical power in watts, split equally
+between driven wheels. `max_drive_force` is the limit in newtons per wheel.
+`rear_grip` scales the rear tires on top of the per-contact surface.
+A failed update leaves the complete car unchanged.
+
+Enable `physics` to use [apply_on_static_ground](../crates/vehicle/src/physics.rs)
+instead of calling step directly. Supply a centred dynamic body with matching
+mass, a layer mask containing only fixed ground and a function returning grip
+for each wheel at its world contact point. The adapter samples normals and
+applies impulses. Optional `Config::force_height` raises the impulse point
+along the contact normal in metres, capped at the chassis centre plane
+parallel to the surface. Zero keeps the force at the contact. A positive
+offset reduces roll and pitch leverage without moving the tire sample.
+Call Physics::step once after processing all chassis.
+Moving surfaces need relative contact velocities and a separate reaction
+model. The game owns the body collider, input mapping, surface data, models,
+tracks and camera. See the [integration tests](../crates/vehicle/tests/physics.rs).
+
 ## Verification
 
 ```sh
+cargo test --locked -p mauri-vehicle --features physics
 cargo test --locked -p engine-physics -p engine-character -p engine-time
 cargo check --locked -p engine-core --no-default-features
 cargo tree --locked -p engine-physics

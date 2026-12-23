@@ -270,6 +270,21 @@ fn requested_samples() -> Result<u32, String> {
     }
 }
 
+fn parse_local_shadow_light(value: Option<&std::ffi::OsStr>) -> Result<Option<usize>, String> {
+    match value.map(std::ffi::OsStr::to_str) {
+        None => Ok(None),
+        Some(Some("0")) => Ok(Some(0)),
+        Some(Some("1")) => Ok(Some(1)),
+        Some(Some("2")) => Ok(Some(2)),
+        Some(Some("3")) => Ok(Some(3)),
+        _ => Err("ENGINE_LOCAL_SHADOW_LIGHT must be 0, 1, 2, or 3".into()),
+    }
+}
+
+fn requested_local_shadow_light() -> Result<Option<usize>, String> {
+    parse_local_shadow_light(std::env::var_os("ENGINE_LOCAL_SHADOW_LIGHT").as_deref())
+}
+
 /// Offscreen capture of a simulation frame with the same diagnostics as the window.
 pub fn capture_with_debug(
     frame_json: &str,
@@ -284,6 +299,7 @@ pub fn capture_with_debug(
         return Err("Capture size must be between 1 and 8192".into());
     }
     let mut r = pollster::block_on(Renderer::with_samples(&instance(), None, width, height, requested_samples()?))?;
+    r.set_local_shadow_light(requested_local_shadow_light()?);
     r.set_physics_debug(snapshot)?;
     let assets = canonical_dir(assets)?;
     let frame = Assets::default().load_frame(&mut r, &assets, &assets, frame_json)?;
@@ -379,7 +395,8 @@ impl<G: GameLogic> Host<G> {
         let i = instance();
         let s = i.create_surface(w.clone()).map_err(|e| e.to_string())?;
         let size = w.inner_size();
-        let r = pollster::block_on(Renderer::with_samples(&i, Some(&s), size.width, size.height, requested_samples()?))?;
+        let mut r = pollster::block_on(Renderer::with_samples(&i, Some(&s), size.width, size.height, requested_samples()?))?;
+        r.set_local_shadow_light(requested_local_shadow_light()?);
         r.configure(&s);
         match self.settings_slots().and_then(|slots| crate::native_input::Bindings::load(&slots)) {
             Ok(bindings) => self.bindings = bindings,
@@ -811,6 +828,30 @@ fn run_window_shared<G: GameLogic>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_shadow_light_parses_missing_and_indices() {
+        assert_eq!(parse_local_shadow_light(None).unwrap(), None);
+        for (raw, index) in [("0", 0), ("1", 1), ("2", 2), ("3", 3)] {
+            assert_eq!(
+                parse_local_shadow_light(Some(std::ffi::OsStr::new(raw))).unwrap(),
+                Some(index)
+            );
+        }
+    }
+    #[test]
+    fn local_shadow_light_rejects_malformed_values() {
+        for raw in ["", "4", "00", " 0", "3 ", "-1", "none"] {
+            let err = parse_local_shadow_light(Some(std::ffi::OsStr::new(raw))).unwrap_err();
+            assert_eq!(err, "ENGINE_LOCAL_SHADOW_LIGHT must be 0, 1, 2, or 3");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let err = parse_local_shadow_light(Some(std::ffi::OsStr::from_bytes(&[0xff])))
+                .unwrap_err();
+            assert_eq!(err, "ENGINE_LOCAL_SHADOW_LIGHT must be 0, 1, 2, or 3");
+        }
+    }
     #[test]
     #[ignore = "requires hardware graphics adapter"]
     fn native_lod_hysteresis_and_eviction() {

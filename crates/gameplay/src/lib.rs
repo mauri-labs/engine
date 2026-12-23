@@ -13,7 +13,6 @@ pub mod passage;
 pub mod perception;
 pub mod routes;
 pub mod steering;
-pub mod suspension;
 pub mod trails;
 pub mod transport;
 pub mod utility;
