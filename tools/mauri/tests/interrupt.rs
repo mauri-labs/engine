@@ -11,9 +11,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output};
 use std::time::Duration;
-use tempfile::TempDir;
 
 const JOURNAL_REL: &str = ".engine-cache/file-transaction.journal";
 const SCENE_COUNT: usize = 40;
@@ -21,51 +20,19 @@ const PAD_LEN: usize = 96 * 1024;
 /// Poll budget only — success is defined by journal + changed files, not elapsed time.
 const OBSERVE_ROUNDS: usize = 60_000;
 
+mod support;
+
 mod host {
     use super::*;
 
-    pub struct Host {
-        pub root: TempDir,
-        pub bin: PathBuf,
-    }
+    pub use super::support::Host;
 
     impl Host {
-        pub fn create() -> Result<Self> {
-            let root = tempfile::tempdir().context("tempdir for interrupt host")?;
-            let src = PathBuf::from(env!("CARGO_BIN_EXE_mauri"));
-            let name = src
-                .file_name()
-                .ok_or_else(|| anyhow!("CARGO_BIN_EXE_mauri has no file name"))?;
-            let bin = root.path().join(name);
-            fs::copy(&src, &bin)
-                .with_context(|| format!("copy {} -> {}", src.display(), bin.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut perms = fs::metadata(&bin)?.permissions();
-                perms.set_mode(0o755);
-                fs::set_permissions(&bin, perms)?;
-            }
-            Ok(Self { root, bin })
-        }
-
         pub fn project_dir(&self, name: &str) -> Result<PathBuf> {
             let dir = self.root.path().join(name);
             fs::create_dir_all(&dir)
                 .with_context(|| format!("create project {}", dir.display()))?;
             Ok(dir)
-        }
-
-        pub fn command(&self, args: &[&str]) -> Command {
-            let mut cmd = Command::new(&self.bin);
-            cmd.args(args)
-                .env_clear()
-                .env("PATH", "")
-                .current_dir(self.root.path())
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            cmd
         }
 
         pub fn run(&self, args: &[&str]) -> Result<Output> {

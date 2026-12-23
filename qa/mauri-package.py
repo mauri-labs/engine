@@ -87,6 +87,9 @@ TARGET_SPECS: dict[str, TargetSpec] = {
     "x86_64-unknown-linux-musl": TargetSpec(
         "x86_64-unknown-linux-musl", "elf", EM_X86_64, "mauri", True
     ),
+    "aarch64-unknown-linux-gnu": TargetSpec(
+        "aarch64-unknown-linux-gnu", "elf", EM_AARCH64, "mauri", True
+    ),
     "aarch64-unknown-linux-musl": TargetSpec(
         "aarch64-unknown-linux-musl", "elf", EM_AARCH64, "mauri", True
     ),
@@ -413,6 +416,7 @@ class PackageHelperTests(unittest.TestCase):
             ("aarch64-pc-windows-msvc", fake_pe(IMAGE_FILE_MACHINE_ARM64)),
             ("x86_64-unknown-linux-gnu", fake_elf64(EM_X86_64)),
             ("x86_64-unknown-linux-musl", fake_elf64(EM_X86_64)),
+            ("aarch64-unknown-linux-gnu", fake_elf64(EM_AARCH64)),
             ("aarch64-unknown-linux-musl", fake_elf64(EM_AARCH64)),
         ]
         for triple, data in cases:

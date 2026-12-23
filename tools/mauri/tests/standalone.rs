@@ -12,51 +12,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use tempfile::TempDir;
+use std::process::{Child, ChildStdin, Stdio};
+
+mod support;
 
 mod host {
     use super::*;
 
-    pub struct Host {
-        pub root: TempDir,
-        pub bin: PathBuf,
-    }
+    pub use super::support::Host;
 
     impl Host {
-        pub fn create() -> Result<Self> {
-            let root = tempfile::tempdir().context("tempdir for standalone host")?;
-            let src = PathBuf::from(env!("CARGO_BIN_EXE_mauri"));
-            let name = src
-                .file_name()
-                .ok_or_else(|| anyhow!("CARGO_BIN_EXE_mauri has no file name"))?;
-            let bin = root.path().join(name);
-            fs::copy(&src, &bin)
-                .with_context(|| format!("copy {} -> {}", src.display(), bin.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut perms = fs::metadata(&bin)?.permissions();
-                perms.set_mode(0o755);
-                fs::set_permissions(&bin, perms)?;
-            }
-            Ok(Self { root, bin })
-        }
-
         pub fn project_dir(&self, name: &str) -> PathBuf {
             self.root.path().join(name)
-        }
-
-        pub fn command(&self, args: &[&str]) -> Command {
-            let mut cmd = Command::new(&self.bin);
-            cmd.args(args)
-                .env_clear()
-                .env("PATH", "")
-                .current_dir(self.root.path())
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            cmd
         }
 
         pub fn run_json(&self, args: &[&str]) -> Result<Value> {
