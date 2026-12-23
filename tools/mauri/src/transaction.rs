@@ -35,8 +35,10 @@ pub fn commit(p: &Project, changes: &[Change]) -> Result<Value> {
     }
 
     let mut seen = HashSet::new();
-    let mut plan = Vec::with_capacity(changes.len());
+    let mut paths = Vec::with_capacity(changes.len());
 
+    // Reject aliases before comparing snapshots, even if the first spelling
+    // is absent on a case-sensitive filesystem.
     for change in changes {
         validate_change(change)?;
         let canon = canonical_rel(&change.path).filter(|s| !s.is_empty());
@@ -51,6 +53,11 @@ pub fn commit(p: &Project, changes: &[Change]) -> Result<Value> {
         if !seen.insert(alias) {
             bail!("Duplicate path: {}", change.path);
         }
+        paths.push(path);
+    }
+
+    let mut plan = Vec::with_capacity(changes.len());
+    for (change, path) in changes.iter().zip(paths) {
         let snap = snap_file(p, &path)?;
         match &change.before {
             None => {
@@ -957,6 +964,23 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().starts_with("Duplicate path:"));
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_case_paths_precede_first_entry_conflict() -> Result<()> {
+        let (_dir, p) = temp_project();
+        let _lock = p.lock()?;
+        let changes = ["Conflict.txt", "conflict.txt"].map(|path| Change {
+            path: path.into(),
+            before: Some(b"missing".to_vec()),
+            after: Some(b"new".to_vec()),
+        });
+        let err = commit(&p, &changes).unwrap_err();
+        assert_eq!(err.to_string(), "Duplicate path: conflict.txt");
+        assert!(!p.resolve("Conflict.txt")?.try_exists()?);
+        assert!(!p.resolve("conflict.txt")?.try_exists()?);
+        assert!(!p.resolve(JOURNAL_REL)?.try_exists()?);
         Ok(())
     }
 

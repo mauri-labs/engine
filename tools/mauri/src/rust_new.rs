@@ -165,19 +165,13 @@ fn rewrite_engine_core_path(manifest: &str, core: &Path) -> Result<String> {
         .ok_or_else(|| anyhow!("Template missing engine-core path dependency"))?;
     let quote_end = quote_start + 1 + close;
 
-    let mut out = String::with_capacity(manifest.len() + core_utf8.len() + 8);
+    let escaped_path = escape_toml_string(core_utf8);
+    let mut out = String::with_capacity(manifest.len() + escaped_path.len() + 8);
     out.push_str(&manifest[..path_key]);
     out.push_str("path = ");
-    out.push_str(&escape_toml_string(core_utf8));
+    out.push_str(&escaped_path);
     out.push_str(&manifest[quote_end + 1..]);
 
-    if out == manifest && !manifest.contains(core_utf8) {
-        bail!("Template missing engine-core path dependency");
-    }
-    ensure!(
-        out.contains(core_utf8),
-        "Template missing engine-core path dependency"
-    );
     Ok(out)
 }
 
@@ -454,5 +448,17 @@ mod tests {
     fn escape_toml_handles_quotes_and_slashes() {
         assert_eq!(escape_toml_string(r#"a\b"c"#), r#""a\\b\"c""#);
         assert_eq!(escape_toml_string(r"C:\games\core"), r#""C:\\games\\core""#);
+    }
+
+    #[test]
+    fn rewrite_escapes_windows_backslashes_and_preserves_other_fields() {
+        let core = Path::new(r"C:\games\engine\crates\core");
+        let rewritten = rewrite_engine_core_path(TEMPLATE_CARGO_TOML, core)
+            .expect("windows core path should rewrite");
+        assert_eq!(
+            rewritten,
+            TEMPLATE_CARGO_TOML.replace("../../crates/core", r"C:\\games\\engine\\crates\\core")
+        );
+        assert!(rewrite_engine_core_path("[dependencies]", core).is_err());
     }
 }

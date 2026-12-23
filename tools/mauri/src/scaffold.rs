@@ -127,12 +127,18 @@ fn default_scene() -> Value {
 }
 
 fn render_entry(backend: &str, file: &str, is_ts: bool) -> String {
+    render_entry_from(MAIN_TEMPLATE, backend, file, is_ts)
+}
+
+fn render_entry_from(template: &str, backend: &str, file: &str, is_ts: bool) -> String {
     let pages = if is_ts {
         "[atlas] as (HTMLCanvasElement|HTMLImageElement)[]"
     } else {
         "[atlas]"
     };
-    MAIN_TEMPLATE
+    // include_str! preserves the checkout's line endings on Windows.
+    template
+        .replace("\r\n", "\n")
         .replace("__BACKEND__", backend)
         .replace("__FILE__", file)
         .replace("__PAGES__", pages)
@@ -328,6 +334,19 @@ mod tests {
         let entry_gpu = String::from_utf8(project_gpu.read("main.ts").unwrap()).unwrap();
         assert!(entry_gpu
             .contains("import {createGPUFrame as createRenderer} from './sdk/2d/gpu-frame.mjs'"));
+    }
+
+    #[test]
+    fn render_entry_normalizes_crlf_template_to_lf() {
+        let template = "const pages=__PAGES__\r\n";
+        for is_ts in [false, true] {
+            let entry = render_entry_from(template, "createPaint", "paint", is_ts);
+            assert_eq!(
+                entry,
+                render_entry_from("const pages=__PAGES__\n", "createPaint", "paint", is_ts)
+            );
+            assert!(!entry.contains('\r'));
+        }
     }
 
     #[test]
