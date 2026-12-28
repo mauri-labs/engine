@@ -211,7 +211,7 @@ async function main(argv){
     names.push(arg)
   }
   if(!output||!names.length)
-    throw Error('Usage: node tools/web-library.mjs <output-dir> [--types] <module> [module...]')
+    throw Error('Usage: bun tools/web-library.mjs <output-dir> [--types] <module> [module...]')
   const staged=await webLibrary(output,names,types?{types:true}:undefined)
   const report=await webSize(staged.output,staged.output,{mode:'library'})
   process.stdout.write(JSON.stringify({...report,staged},null,2)+'\n')

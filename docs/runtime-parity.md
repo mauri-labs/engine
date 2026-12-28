@@ -57,13 +57,13 @@
 
 ```sh
 RUN_GPU=1 bash qa/check-runtime.sh
-node qa/runtime-pair-build.mjs
+bun qa/runtime-pair-build.mjs
 ```
 
 Быстрые проверки модулей
 
 ```sh
-node --test web/2d/*.test.mjs web/gameplay/*.test.mjs examples/{gameplay,harbor,starters}/*.test.mjs
+bun test --isolate web/2d/*.test.mjs web/gameplay/*.test.mjs examples/{gameplay,harbor,starters}/*.test.mjs
 cargo test --locked --offline -p engine-core -p mauri-gameplay
 ```
 

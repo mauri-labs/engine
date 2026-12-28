@@ -87,7 +87,7 @@ async function main(argv){
   const library=argv[0]==='--library'
   const [root,stage]=library?argv.slice(1):argv
   if(!root||!stage||argv.length!==(library?3:2))
-    throw Error('Usage: node tools/web-size.mjs [--library] <root> <stage>')
+    throw Error('Usage: bun tools/web-size.mjs [--library] <root> <stage>')
   const report=await webSize(root,stage,library?{mode:'library'}:{})
   process.stdout.write(JSON.stringify(report,null,2)+'\n')
 }

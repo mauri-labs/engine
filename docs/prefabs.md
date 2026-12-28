@@ -78,8 +78,8 @@ fn open_checkpoint(world: &mut World) -> Result<PrefabInstance, String> {
 mauri compose ../my-game scenes/room.json
 mauri build ../my-game
 mauri native ../my-game
-node --test --test-name-pattern=prefab tools/test.mjs
+bun test --isolate --test-name-pattern=prefab tools/test.mjs
 cargo +stable test -p engine-core --test prefabs
 ```
 
-Нужны собранный `mauri` и `MAURI_SDK` на корень Engine при бинарнике вне checkout. `node --test` — опциональная регрессия checkout. В MCP `write_file` записывает префаб, `scene_schema` возвращает формат, `scene_inspect` принимает `{"path":"scene.json","expanded":true}` и показывает исходный документ, ревизию и результат композиции. Операция `scene_apply` с `{"op":"scene","values":{"instances":[...]}}` атомарно заменяет список размещений при совпадении ревизии. Все проекты могут использовать CLI сборки. При прямом использовании низкоуровневого Rust API передавайте уже подготовленный JSON.
+Нужны собранный `mauri` и `MAURI_SDK` на корень Engine при бинарнике вне checkout. `bun test --isolate` — опциональная регрессия checkout. В MCP `write_file` записывает префаб, `scene_schema` возвращает формат, `scene_inspect` принимает `{"path":"scene.json","expanded":true}` и показывает исходный документ, ревизию и результат композиции. Операция `scene_apply` с `{"op":"scene","values":{"instances":[...]}}` атомарно заменяет список размещений при совпадении ревизии. Все проекты могут использовать CLI сборки. При прямом использовании низкоуровневого Rust API передавайте уже подготовленный JSON.

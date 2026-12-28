@@ -148,9 +148,9 @@
 
 macOS arm64. Сверены [v0.5.1](https://github.com/wrong-nebula/sculta/releases/tag/v0.5.1), ревизия `6b63c235f32a2a57ebeb0b914f04cd6b4e669208` и SHA-256 архива CLI/MCP. Оба исполняемых файла сообщили 0.5.1. [Тест MCP](../tools/sculta.test.mjs) проверяет импорт, PNG, изменение и сохранность при сбое. [Браузерный сценарий](../qa/agent-sculta.py) прошёл в Chrome WebGPU. У [рамы](sculta.md) 64 треугольника и 4 424 байта при прежних габаритах, добавление куба даёт 76 треугольников. Проверен рендер предметов в Metal. В этой проверке не запускались Windows, Linux и сравнение с Blender. Следующая ежемесячная сверка в январе 2027 года.
 
-27 декабря 2026. P04. Для поворота колёс, угла заноса, восстановления и таймера круга используется одна реализация libm. В Pocket Redline команда `node tools/duel-determinism.mjs` сравнила 1800 тактов трассы «Порт» между Rust на macOS arm64 и WebAssembly в Node 22. Состояния обеих машин совпали побитово при поворотах, торможении, ручнике, нитро, масле, паузе и возврате после отключения. В Engine прошли 127 модульных и 6 интеграционных тестов vehicle с возможностями `physics,racing,engine-physics/deterministic`. Другие платформы не проверялись.
+27 декабря 2026. P04. Для поворота колёс, угла заноса, восстановления и таймера круга используется одна реализация libm. В Pocket Redline команда `bun tools/duel-determinism.mjs` сравнила 1800 тактов трассы «Порт» между Rust на macOS arm64 и WebAssembly в Node 22. Состояния обеих машин совпали побитово при поворотах, торможении, ручнике, нитро, масле, паузе и возврате после отключения. В Engine прошли 127 модульных и 6 интеграционных тестов vehicle с возможностями `physics,racing,engine-physics/deterministic`. Другие платформы не проверялись.
 
-25 декабря 2026. R01, R10, T06. В Pocket Redline 1.2.0 (14) на симуляторе iOS с Metal запуск `--trace=1 --quality=-1 --camera=2 --start=1 --opponents=5` загрузил подробную геометрию порта. При снижении качества на ходу передача корневой страницы в рендерер заняла 66 шагов для среднего и 41 шаг для низкого уровня. В этом прогоне самый долгий шаг занял 6,13 мс с округлением вверх. Это время работы загрузчика, полное время кадра здесь не измерялось. На iPhone 12 mini подтверждены установка и запуск подписанной сборки. В Chrome сценарий `node tools/quality-upgrade-smoke.mjs` в проекте игры с шагом 1/60 с подтвердил переход со среднего уровня на высокий во время езды и сохранение высокого уровня при перезагрузке. `node tools/quality-smoke.mjs` проверил снижение при задержке ответов на WebGPU и WebGL 2. В `engine-render` и `mauri-app` прошли 242 теста, 9 пропущены. См. [сравнение декодеров](../crates/render/src/asset.rs) и [проверку генерации по полосам](../crates/render/src/texture.rs).
+25 декабря 2026. R01, R10, T06. В Pocket Redline 1.2.0 (14) на симуляторе iOS с Metal запуск `--trace=1 --quality=-1 --camera=2 --start=1 --opponents=5` загрузил подробную геометрию порта. При снижении качества на ходу передача корневой страницы в рендерер заняла 66 шагов для среднего и 41 шаг для низкого уровня. В этом прогоне самый долгий шаг занял 6,13 мс с округлением вверх. Это время работы загрузчика, полное время кадра здесь не измерялось. На iPhone 12 mini подтверждены установка и запуск подписанной сборки. В Chrome сценарий `bun tools/quality-upgrade-smoke.mjs` в проекте игры с шагом 1/60 с подтвердил переход со среднего уровня на высокий во время езды и сохранение высокого уровня при перезагрузке. `bun tools/quality-smoke.mjs` проверил снижение при задержке ответов на WebGPU и WebGL 2. В `engine-render` и `mauri-app` прошли 242 теста, 9 пропущены. См. [сравнение декодеров](../crates/render/src/asset.rs) и [проверку генерации по полосам](../crates/render/src/texture.rs).
 
 25 декабря 2026. R01, R10, T06. В Pocket Redline 1.2.0 (13) проверены [подготовка корневой страницы](../crates/app/src/pages.rs) и [фоновый разбор на iOS](../crates/app/src/ios.rs). При запуске порта с пятью соперниками симулятор iOS выбрал высокий профиль, затем под нагрузкой снизил его до низкого. Для подробной модели чтение и разбор заняли 266 мс в фоне, установка в рендерере заняла 294 мс. Это единичный замер симулятора. На iPhone 12 mini подтверждена установка сборки 13. В Chrome с WebGPU при искусственном шаге 1/60 с проверены повышение уровня отрисовки без замены модели в гонке, установка модели при паузе и повторный запуск сразу с высокой детализацией. На WebGPU и WebGL 2 проверено снижение качества при задержке загрузки страниц. В `engine-render` и `mauri-app` прошли 235 тестов, пропущены 9 тестов с GPU.
 
@@ -224,9 +224,9 @@ macOS arm64. Сверены [v0.5.1](https://github.com/wrong-nebula/sculta/rele
 
 17 декабря 2026. W11, R05, R14, R19, P05. [Локальный цикл 2D](2d-verification.md) на macOS arm64 в Chrome 159 и нативном окне wgpu. [Три веб-рендерера](../qa/frame.mjs), [потеря устройства](../qa/compute.mjs), [правка карты через MCP](../qa/author-2d.mjs), [полёт и тактика на трёх хостах](../qa/rust2d.mjs). Для 250 команд и тактов совпали хеши состояния, у Rust/WASM и native также совпали контрольные суммы буферов спрайтов.
 
-17 декабря 2026. R19 и W07. В Chrome 159 на macOS [QA доски](../qa/sprite-parity.mjs) с seed 42 после хода показал нулевое максимальное расхождение RGBA у WebGL2 и WebGPU с Canvas. Это один кадр, без оценки частоты. Пройдены тесты веб-модулей 2D, выборочной сборки, отмены загрузок, лимитов и освобождения ресурсов. Модули выбираются через `node tools/web-library.mjs OUT 2d/commands 2d/canvas`. Для GPU замените второй модуль на `2d/webgl2` или `2d/webgpu`.
+17 декабря 2026. R19 и W07. В Chrome 159 на macOS [QA доски](../qa/sprite-parity.mjs) с seed 42 после хода показал нулевое максимальное расхождение RGBA у WebGL2 и WebGPU с Canvas. Это один кадр, без оценки частоты. Пройдены тесты веб-модулей 2D, выборочной сборки, отмены загрузок, лимитов и освобождения ресурсов. Модули выбираются через `bun tools/web-library.mjs OUT 2d/commands 2d/canvas`. Для GPU замените второй модуль на `2d/webgl2` или `2d/webgpu`.
 
-17 декабря 2026. W14 и E10. На macOS arm64 прошли [тесты маршрутов](../crates/navigation/src/point.rs), проверка engine-core для wasm32 без default features, [упаковка модулей](../tools/web-library.test.mjs) и [проверки размера](../tools/web-size.test.mjs). Команда `node tools/web-library.mjs ./out/mini frame-pacing scene-input` копирует только выбранные модули и выводит отчёт. Также доступны adaptive-profile и point-route. Новая точка входа не добавляет 2D-рендерер. При равных оценках пути Rust и JS могут выбрать разные допустимые обходы.
+17 декабря 2026. W14 и E10. На macOS arm64 прошли [тесты маршрутов](../crates/navigation/src/point.rs), проверка engine-core для wasm32 без default features, [упаковка модулей](../tools/web-library.test.mjs) и [проверки размера](../tools/web-size.test.mjs). Команда `bun tools/web-library.mjs ./out/mini frame-pacing scene-input` копирует только выбранные модули и выводит отчёт. Также доступны adaptive-profile и point-route. Новая точка входа не добавляет 2D-рендерер. При равных оценках пути Rust и JS могут выбрать разные допустимые обходы.
 
 16 декабря 2026. P04. На macOS проверены поиск по бортам и оконечностям повёрнутого корпуса и [траектории выхода и посадки](../crates/interaction/src/vehicle/transfer.rs) через `cargo test -p engine-interaction vehicle`. Высоту и занятость проверяет приложение.
 
@@ -278,7 +278,7 @@ macOS arm64. Сверены [v0.5.1](https://github.com/wrong-nebula/sculta/rele
 
 14 декабря 2026 · P03. На macOS `cargo test -p engine-character --lib passage` проверяет встречный обход, сохранение времени ожидания при смене препятствия, отмену и очередность. Мир проверяет применимость перемещения по поверхности и препятствиям.
 
-14 декабря 2026 · P01, R17. На macOS проверены ограничение скорости и угла, совпадение точки выпуска для разной силы, направление замаха и предельная дальность. Rust — `cargo test -p engine-physics --lib carry::` и `cargo test -p engine-animation --lib throw::`. Node — `node --test web/scene-pick.test.mjs`. Визуальная оценка конкретных персонажей относится к сценам потребителей.
+14 декабря 2026 · P01, R17. На macOS проверены ограничение скорости и угла, совпадение точки выпуска для разной силы, направление замаха и предельная дальность. Rust — `cargo test -p engine-physics --lib carry::` и `cargo test -p engine-animation --lib throw::`. Node — `bun test --isolate web/scene-pick.test.mjs`. Визуальная оценка конкретных персонажей относится к сценам потребителей.
 
 - 2026-12-14 · P03 · macOS, Rust. Проверены поворот вокруг вынесенной оси, выход из касания и скольжение группы. `cargo test -p engine-physics --lib collision::sweep`.
 - 2026-12-14 · P01, P03 · macOS, Rust. Проверены ограничение импульса, плавучесть и выход на берег, планирование траектории, доступность места и [геометрия сферы](../crates/embedded/src/scenery/fixture.rs). Команда `cargo test --locked -p engine-character -p engine-interaction -p engine-embedded -p engine-physics --all-features`. 88 пройдено, 8 пропущено. Анимация плавания и контакты рук требуют отдельной проверки.
@@ -407,7 +407,7 @@ macOS arm64. Сверены [v0.5.1](https://github.com/wrong-nebula/sculta/rele
 
 6 декабря 2026. R16. Прошли 17 тестов engine-embedded с animation. [Проверка посадки](../crates/animation/src/animation.rs) измеряет непрерывность суставов, длину ног и ориентацию стопы. При явном перечислении полей Pose добавьте seated: false.
 
-I03 · 2026-12-06. Web API bindActionFan размещает действия по дуге, управляет фокусом и учитывает снижение движения. Геометрия проверена в Node командой `node --test web/action-fan.test.mjs`. Нативный виджет не проверялся.
+I03 · 2026-12-06. Web API bindActionFan размещает действия по дуге, управляет фокусом и учитывает снижение движения. Геометрия проверена в Node командой `bun test --isolate web/action-fan.test.mjs`. Нативный виджет не проверялся.
 
 **5 декабря 2026. E02.** macOS, Node [повторное использование слотов](../web/appearance-pool.test.mjs), Rust [упаковка экземпляров и общая палитра частей](../crates/animation/src/crowd.rs).
 
@@ -449,7 +449,7 @@ I03 · 2026-12-06. Web API bindActionFan размещает действия п�
 
 - 4 декабря 2026. W07, R03, R06, R08–R10. [Встраиваемая сцена и команды проверки](rendering.md#встраиваемый-рендер-больших-сцен). Rust на macOS и Node проверяют упаковку, уровни, видимость, бюджеты, отмену загрузок, отражения и тени. Проверки на физических мобильных устройствах остаются открытыми.
 
-2026-12-03 · R12. На macOS в Node проверены повторяемость, масштаб, связность ветвей, индексы листьев и отклонение ошибочных параметров. [Тест](../tools/vegetation.test.mjs) запускается командой `node --test tools/vegetation.test.mjs`.
+2026-12-03 · R12. На macOS в Node проверены повторяемость, масштаб, связность ветвей, индексы листьев и отклонение ошибочных параметров. [Тест](../tools/vegetation.test.mjs) запускается командой `bun test --isolate tools/vegetation.test.mjs`.
 
 - 3 декабря 2026. N01, N02. На macOS Rust-клиент и Chrome завершили общую партию в крестики-нолики. [Пример и команды](arena.md). Повтор неподтверждённых действий проверен модульным тестом.
 
@@ -548,7 +548,7 @@ animation::parent_influence and BLEND_POSE_WGSL support soft seams between rigid
 
 6 декабря 2026. W04, E05. Тест tools/scene-batch.test.mjs проверяет две копии кафе, общий стол, локальный цвет, опору чашки, поиск соседей и откат. Проходимость этим тестом не измеряется.
 
-6 декабря 2026. E05, W04. node tools/cafe-acceptance.mjs проверяет автоматический подбор места и изменение прохода в браузере с физикой и сохранность соседнего экземпляра. Проект с dist и снимками остаётся во временной папке, путь выводится при запуске.
+6 декабря 2026. E05, W04. bun tools/cafe-acceptance.mjs проверяет автоматический подбор места и изменение прохода в браузере с физикой и сохранность соседнего экземпляра. Проект с dist и снимками остаётся во временной папке, путь выводится при запуске.
 
 6 декабря 2026. E05, W14. scene-batch.test.mjs проверяет диагональ, поворот, порядок препятствий и касание пола. cafe-acceptance.mjs подтвердил проход после переноса в Chrome WebGL2 с Rapier. Геометрический поиск использует габариты объектов.
 
@@ -592,7 +592,7 @@ animation::parent_influence and BLEND_POSE_WGSL support soft seams between rigid
 
 6 декабря 2026. Стандартный Web-плеер отменяет устаревшие переходы даже во время подготовки моделей. Снимок памяти доступен без трассировки. [Результаты Chrome](../qa/results/engine-2026-12-06/district-transitions.json) для WebGL2 и WebGPU включают 60 обходов без трассы и ранний контроль из 10 обходов с трассой. Проверены опора Rapier, отмена JSON и GLB, запоздалый JSON. На каждом возврате объём моделей одинаков. Куча JS после GC выросла примерно на 0,42 МБ в обоих длинных прогонах. Сам стенд сохраняет выборки в странице. Причина роста не установлена. [Повторение](districts.md).
 
-6 декабря 2026. [Очередь районов](districts.md) учитывает байты отменённых запросов до завершения, стоимость ожидающих установки данных и превышение времени установки. Проверены освобождение места под опору и возврат между районами при лимите меньше размера файла. 66 проверок прошли командой `node --test web/*.test.mjs tools/districts.test.mjs`. Физику в этой проверке заменяет тестовый хост.
+6 декабря 2026. [Очередь районов](districts.md) учитывает байты отменённых запросов до завершения, стоимость ожидающих установки данных и превышение времени установки. Проверены освобождение места под опору и возврат между районами при лимите меньше размера файла. 66 проверок прошли командой `bun test --isolate web/*.test.mjs tools/districts.test.mjs`. Физику в этой проверке заменяет тестовый хост.
 
 6 декабря 2026. E05, E10. [Кафе из чистого проекта, обновление Relay и проверка архивов](../qa/results/engine-2026-12-06/authoring/README.md). Сценарный проход Chrome WebGL2, нативный кадр macOS Metal и четыре распакованные игры Chrome WebGPU. MCP вернул PNG 960×540 и путь для Stairwell на Metal. Независимая оценка остаётся открытой.
 
@@ -600,11 +600,11 @@ animation::parent_influence and BLEND_POSE_WGSL support soft seams between rigid
 
 ### 2026-12-14 · WEB-PICK-01
 
-Browser scene input helpers for ray picking, target selection, bounded point routing and throw previews. Run `node --test web/scene-pick.test.mjs` (Node, JS math only). The adaptive camera opening protects low scenery and uses a smaller radius. Native pointer integration untested.
+Browser scene input helpers for ray picking, target selection, bounded point routing and throw previews. Run `bun test --isolate web/scene-pick.test.mjs` (Node, JS math only). The adaptive camera opening protects low scenery and uses a smaller radius. Native pointer integration untested.
 
 ### 2026-12-14 · CARRY-02
 
-Independent secondary arm targets (`Pose::second_reach`), bounded fixed-step grip drive, reusable GPU instance streams (`MovingMesh`) and launch solutions for a world-space target. Native library tests in engine-physics and engine-embedded, browser math via `node --test web/scene-pick.test.mjs`. Consumers constructing Pose exhaustively must supply the new optional field.
+Independent secondary arm targets (`Pose::second_reach`), bounded fixed-step grip drive, reusable GPU instance streams (`MovingMesh`) and launch solutions for a world-space target. Native library tests in engine-physics and engine-embedded, browser math via `bun test --isolate web/scene-pick.test.mjs`. Consumers constructing Pose exhaustively must supply the new optional field.
 
 14 декабря 2026. P04. На macOS тесты engine-interaction проверяют свободный ход, торможение, дугу поворота, [посадку и передачу управления](../crates/interaction/src/crew.rs).
 

@@ -55,7 +55,7 @@
 
 При обычном запуске `frameCpuMs` равен `null`, плеер не читает таймеры фаз. Счётчики `framePacketBytes`, `frameEntitiesExamined`, `frameFullScan`, `framePoseUpdates` и `frameEntityUpdates` позволяют сопоставить время подготовки с объёмом обработанных данных. Возврат копии состояния из ручного вызова `engine.step()` происходит после этих измерений.
 
-`node tools/frame-preparation-bench.mjs report.json` собирает отдельную игру, загружает 10 000 видимых кубов и сравнивает неподвижную сцену с движением одного объекта. Chrome запускает WebGPU и WebGL2. Для каждого случая после 20 шагов прогрева в отчёт попадают медиана и p95 по 80 шагам, объём пакета и число просмотренных сущностей. [Сценарий замера](../tools/frame-preparation-bench.mjs)
+`bun tools/frame-preparation-bench.mjs report.json` собирает отдельную игру, загружает 10 000 видимых кубов и сравнивает неподвижную сцену с движением одного объекта. Chrome запускает WebGPU и WebGL2. Для каждого случая после 20 шагов прогрева в отчёт попадают медиана и p95 по 80 шагам, объём пакета и число просмотренных сущностей. [Сценарий замера](../tools/frame-preparation-bench.mjs)
 
 ## Проверка на настоящих бэкендах
 
@@ -72,10 +72,10 @@
 ```sh
 cargo build -p engine-viewer
 cargo test -p engine-viewer --test gpu -- --ignored
-npm ci --prefix tools
+bun install --cwd tools --frozen-lockfile
 web/build.sh /tmp/game-render-bindings
 ENGINE_VIEWER_BIN="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/engine-viewer" \
-  node crates/viewer/tests/browser.mjs /tmp/game-render-bindings /tmp/render-backends.json
+  bun crates/viewer/tests/browser.mjs /tmp/game-render-bindings /tmp/render-backends.json
 ```
 
 Для сборки WASM нужен target `wasm32-unknown-unknown` и `wasm-bindgen-cli` версии 0.2.108. При нестандартном расположении бинарников настройте `WASM_BINDGEN` и `CHROME_PATH`. Браузерный сценарий проверяет оба аппаратных backend. Опциональный `ENGINE_VIEWER_BIN` добавляет захваты нативного backend. Для macOS в отчёте сравнивались браузерные изображения 256 × 160 и нативные 960 × 640. Разность абсолютных чисел пикселей при разном разрешении нельзя интерпретировать как различие качества или производительности.
@@ -101,7 +101,7 @@ ENGINE_VIEWER_BIN="$(cargo metadata --no-deps --format-version 1 | python3 -c 'i
 
 Счётчики Scene::stats описывают отправленную статику. Индексы 0, 11 и 13 дают треугольники камеры, отражений и теней, 7–9 дают вызовы этих проходов. Индекс 1 суммирует загруженные уровни с экземплярами, 2 показывает КиБ буферов. При повторном использовании цели стоимость соответствующего прохода равна нулю. Для сравнения усредняйте серию кадров.
 
-Проверки выполняются командами `cargo test --locked -p engine-embedded --all-features` и `node --test tools/scenery.test.mjs web/region-loader.test.mjs`.
+Проверки выполняются командами `cargo test --locked -p engine-embedded --all-features` и `bun test --isolate tools/scenery.test.mjs web/region-loader.test.mjs`.
 
 Для ортографической камеры доступен более простой путь `bands::upload`. Он располагает объекты по убыванию размера в одном буфере. При смене масштаба `bands::detail` выбирает число видимых групп с разными порогами появления и исчезновения. Достаточно изменить конец диапазона draw. Нулевая группа остаётся видимой всегда.
 
@@ -152,7 +152,7 @@ LOD учитывает фактическую высоту кадра. Фикс�
 
 ```sh
 mauri build examples/puzzle
-node qa/adaptive-player.mjs
+bun qa/adaptive-player.mjs
 ```
 
 ### Первый кадр и фоновая детализация
@@ -168,7 +168,7 @@ node qa/adaptive-player.mjs
 Проверки выполняются из корня Engine
 
 ```sh
-node --test tools/static-preview.test.mjs web/compressed-assets.test.mjs web/texture-stream.test.mjs
+bun test --isolate tools/static-preview.test.mjs web/compressed-assets.test.mjs web/texture-stream.test.mjs
 cargo test --locked -p engine-embedded --features gpu -- --include-ignored
 ```
 

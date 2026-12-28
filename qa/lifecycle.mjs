@@ -1,4 +1,4 @@
-// Usage: node qa/lifecycle.mjs [puzzle-export-directory] [output.json]
+// Usage: bun qa/lifecycle.mjs [puzzle-export-directory] [output.json]
 // Run the same Rust game, input and GPU resource transitions on both browser backends.
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';

@@ -8,7 +8,7 @@
 
 ## Повторить локально
 
-Из корня Engine нужны Node 22+, установленные зависимости tools, Chrome, Rust stable с целью wasm32-unknown-unknown и графическая сессия для нативного окна. Для проверки упаковки укажите соседний Game SDK с установленными зависимостями. На macOS нужен swiftc для проверки WebKit. Без GAME_SDK_DIR сценарий D запускается только в автономной сборке.
+Из корня Engine нужны Bun 1.5.0, установленные зависимости tools, Chrome, Rust stable с целью wasm32-unknown-unknown и графическая сессия для нативного окна. Для проверки упаковки укажите соседний Game SDK с установленными зависимостями. На macOS нужен swiftc для проверки WebKit. Без GAME_SDK_DIR сценарий D запускается только в автономной сборке.
 
 ```sh
 GAME_SDK_DIR=../game-sdk bash qa/check-2d.sh
@@ -35,7 +35,7 @@ GAME_SDK_DIR=../game-sdk bash qa/check-2d.sh
 
 ```sh
 mauri call game_2d . '{"op":"snapshot","entry":"examples/breakwater/main.mjs","template":"examples/breakwater/index.html","out":"captures/mission","actions":[{"x":96,"y":480},{"x":96,"y":352}]}'
-node qa/author-2d.mjs
+bun qa/author-2d.mjs
 cargo run --locked -p island-demo --features desktop --bin island-desktop -- --check
 ```
 

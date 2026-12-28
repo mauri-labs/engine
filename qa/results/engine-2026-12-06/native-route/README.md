@@ -13,14 +13,14 @@
 ```sh
 R=qa/results/engine-2026-12-06/native-route
 T=$(mktemp -d)
-node tools/stairwell-e2e.mjs --flight "$T/game"
+bun tools/stairwell-e2e.mjs --flight "$T/game"
 python3 qa/native-route-parity.py "$T/game" "$R/wall/steps.json" "$T/wall"
 ```
 
 Добавьте features = ["deterministic-physics"] к зависимости engine-core в Cargo.toml игры. Повторите сборку и оба маршрута.
 
 ```sh
-node tools/cli.mjs build "$T/game"
+bun tools/cli.mjs build "$T/game"
 python3 qa/native-route-parity.py "$T/game" "$R/wall/steps.json" "$T/blocked"
 python3 qa/native-route-parity.py "$T/game" "$R/deterministic-flight/steps.json" "$T/free"
 ```

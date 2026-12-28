@@ -66,17 +66,17 @@
 
 ## Повтор запуска
 
-Из корня Engine с установленными зависимостями tools, Node 24 с node:sqlite, Rust stable, wasm32, Chrome и соседним Multiplayer SDK выполните команды ниже. Они создают отдельные каталоги в target. Подробности платформ описаны в [справочнике инструментов](../tools/README.md).
+Из корня Engine с установленными зависимостями tools, Bun 1.5.0 с node:sqlite, Rust stable, wasm32, Chrome и соседним Multiplayer SDK выполните команды ниже. Они создают отдельные каталоги в target. Подробности платформ описаны в [справочнике инструментов](../tools/README.md).
 
 ```sh
 bash qa/check-gameplay.sh
 CONVOY_ARENA=1 bash qa/check-continuation.sh
 bash qa/gameplay-hosts.sh
-SCULTA=$(command -v sculta) npm --prefix tools test
+SCULTA=$(command -v sculta) bun run --cwd tools test
 cargo clippy --offline --locked --all-targets -p mauri-gameplay -- -D warnings
 ```
 
-Для запуска без Arena опустите переменную CONVOY_ARENA. В каталоге второй проверки создаются harbor, quarry, starters и sdk. В первом каталоге откройте `cafe/index.html` и `draughts/index.html`. Там же лежат снимки Chrome, `sdk/API.md` и `sdk/shift.mts`. Вызов `node --test examples/gameplay/*.test.mjs` запускает сценарии без браузера. Для собственного проекта импортируйте нужную функцию, например `import {tactical} from './examples/gameplay/tactics.mjs'`. Вызов `tactical()` возвращает `won`, `steps`, `events` и `state`. Заменяйте входные данные и правила в копии примера, оставляя зависимости от отдельных модулей.
+Для запуска без Arena опустите переменную CONVOY_ARENA. В каталоге второй проверки создаются harbor, quarry, starters и sdk. В первом каталоге откройте `cafe/index.html` и `draughts/index.html`. Там же лежат снимки Chrome, `sdk/API.md` и `sdk/shift.mts`. Вызов `bun test --isolate examples/gameplay/*.test.mjs` запускает сценарии без браузера. Для собственного проекта импортируйте нужную функцию, например `import {tactical} from './examples/gameplay/tactics.mjs'`. Вызов `tactical()` возвращает `won`, `steps`, `events` и `state`. Заменяйте входные данные и правила в копии примера, оставляя зависимости от отдельных модулей.
 
 | Профиль | Подтверждение |
 |---|---|

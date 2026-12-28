@@ -11,6 +11,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
       - uses: dtolnay/rust-toolchain@stable
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
@@ -42,14 +45,14 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           components: rust-docs
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 24
+          bun-version: "1.5.0"
       - run: cargo install wasm-bindgen-cli --version 0.2.108 --locked
       - run: python3 qa/feature-index.py --check
       - run: cargo build --locked --manifest-path tools/mauri/Cargo.toml
-      - run: npm ci --prefix tools
-      - run: node --test tools/test.mjs tools/sculta.test.mjs qa/save-slots.test.mjs qa/input-bindings.test.mjs
+      - run: bun install --cwd tools --frozen-lockfile
+      - run: bun test --isolate tools/test.mjs tools/sculta.test.mjs qa/save-slots.test.mjs qa/input-bindings.test.mjs
       - run: python3 qa/package.py all --out dist/release
       - run: python3 qa/package-check.py dist/release
       - uses: actions/upload-artifact@v4

@@ -1,5 +1,5 @@
 // Node QA: in-memory Protobuf v1 two-viewer replica + authoritative NPC decisions.
-// Usage: node qa/gameplay-wire.mjs
+// Usage: bun qa/gameplay-wire.mjs
 import assert from 'node:assert/strict'
 import {WireCodec} from '../../multiplayer-sdk/sdk/browser/match-v1.js'
 import {chooseUtility, createFSM} from '../web/gameplay/decisions.mjs'

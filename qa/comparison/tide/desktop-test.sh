@@ -11,7 +11,7 @@ for v in js rust phaser phaser43; do
   cmp "dist/$v/index.html" "$app/Contents/Resources/index.html"
   "$app/Contents/MacOS/Tide-$v" --smoke >"dist/$v-mac.json"
 done
-node --input-type=module <<'JS'
+bun - <<'JS'
 import assert from 'node:assert/strict'
 import {readFileSync,writeFileSync,statSync,readdirSync} from 'node:fs'
 const results={}

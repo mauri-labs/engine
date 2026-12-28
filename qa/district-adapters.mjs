@@ -1,5 +1,5 @@
 // Shared conformance for memory and SQLite world storage adapters.
-// Usage: node qa/district-adapters.mjs
+// Usage: bun qa/district-adapters.mjs
 
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'

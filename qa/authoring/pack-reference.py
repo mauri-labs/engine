@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp).resolve()
     clone = base / "sdk"
     subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(sdk), str(clone)], check=True)
-    subprocess.run(["npm", "ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"], cwd=clone / "tools", check=True)
+    subprocess.run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], cwd=clone / "tools", check=True)
     game = base / "game"
     shutil.copytree(trial / "game", game, ignore=shutil.ignore_patterns("target", "dist", ".engine-cache", "captures"))
     entries = web_entries(game, notices(game, "blank-game", clone), clone)

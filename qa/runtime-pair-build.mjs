@@ -1,7 +1,7 @@
 /**
  * Stage+build companion for qa/runtime-pair.mjs.
- * Usage: node qa/runtime-pair-build.mjs [PREFIX]
- * Tests:  node --test qa/runtime-pair-build.mjs
+ * Usage: bun qa/runtime-pair-build.mjs [PREFIX]
+ * Tests:  bun test --isolate qa/runtime-pair-build.mjs
  *
  * Optional PREFIX (safe basename). mkdtemp siblings
  * target/<prefix>-arcade-XXXX and target/<prefix>-puzzle-XXXX keep
@@ -36,7 +36,7 @@ export function pairPrefix(raw) {
     raw === '..' ||
     !/^[A-Za-z0-9._-]+$/.test(raw)
   ) {
-    throw new Error('Usage: node qa/runtime-pair-build.mjs [PREFIX] (safe basename)')
+    throw new Error('Usage: bun qa/runtime-pair-build.mjs [PREFIX] (safe basename)')
   }
   return raw
 }

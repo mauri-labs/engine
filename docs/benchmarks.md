@@ -34,30 +34,30 @@
 Из корня SDK выполните следующие команды. Для запуска браузерных стендов укажите CHROME_PATH, если Chrome находится вне стандартного каталога macOS. Команды Godot требуют редактор и совпадающие Web release templates.
 
 ```sh
-npm ci --prefix tools
+bun install --cwd tools --frozen-lockfile
 cargo +stable build --locked --release --manifest-path tools/mauri/Cargo.toml
 export MAURI_BIN="$PWD/tools/mauri/target/release/mauri"
 cargo +stable test --workspace --locked
 cargo +stable test -p engine-viewer --test gpu -- --ignored
-node --test tools/test.mjs
-node tools/agent-e2e.mjs
+bun test --isolate tools/test.mjs
+bun tools/agent-e2e.mjs
 mauri build examples/puzzle
 mauri build examples/arcade
 mauri build examples/blank
 cp qa/comparison/grid.html examples/blank/dist/
-node qa/lifecycle.mjs examples/puzzle/dist /tmp/lifecycle.json
-node qa/quality.mjs examples/puzzle/dist examples/arcade/dist /tmp/quality.json
-node qa/controls.mjs examples/puzzle/dist
-node tools/lod-e2e.mjs
+bun qa/lifecycle.mjs examples/puzzle/dist /tmp/lifecycle.json
+bun qa/quality.mjs examples/puzzle/dist examples/arcade/dist /tmp/quality.json
+bun qa/controls.mjs examples/puzzle/dist
+bun tools/lod-e2e.mjs
 mkdir -p qa/comparison/godot/dist qa/comparison/arcade-godot/dist
 godot --headless --editor --path qa/comparison/godot --import
 godot --headless --path qa/comparison/godot --export-release Web dist/index.html
 godot --headless --editor --path qa/comparison/arcade-godot --import
 godot --headless --path qa/comparison/arcade-godot --export-release Web dist/index.html
-node qa/comparison/measure.mjs /tmp/grid.json sdk=examples/blank/dist godot=qa/comparison/godot/dist
-SIDES=96 REPEATS=3 node qa/comparison/measure.mjs /tmp/grid-stress.json sdk=examples/blank/dist godot=qa/comparison/godot/dist
-node qa/comparison/arcade.mjs /tmp/arcade.json sdk=examples/arcade/dist godot=qa/comparison/arcade-godot/dist
-node qa/comparison/memory.mjs /tmp/memory.json sdk=examples/arcade/dist godot=qa/comparison/arcade-godot/dist
+bun qa/comparison/measure.mjs /tmp/grid.json sdk=examples/blank/dist godot=qa/comparison/godot/dist
+SIDES=96 REPEATS=3 bun qa/comparison/measure.mjs /tmp/grid-stress.json sdk=examples/blank/dist godot=qa/comparison/godot/dist
+bun qa/comparison/arcade.mjs /tmp/arcade.json sdk=examples/arcade/dist godot=qa/comparison/arcade-godot/dist
+bun qa/comparison/memory.mjs /tmp/memory.json sdk=examples/arcade/dist godot=qa/comparison/arcade-godot/dist
 ```
 
 Для Unity доступны исходники аркады и сетки и batchmode-экспорт. Сопоставимые цифры появятся после сборки на машине с активированным Editor и модулем Web. На физических телефонах требуется отдельно измерить первый ввод на холодной загрузке, 15 минут интервалов кадров, нагрев, пропуски при сворачивании и footprint средствами ОС. В сборе с iPhone из браузера доступны интервалы и размеры ресурсов. [Порт Unity](../qa/comparison/arcade-unity/README.md), [скрипт устройства](../qa/device.mjs)

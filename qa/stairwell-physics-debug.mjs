@@ -1,4 +1,4 @@
-// node qa/stairwell-physics-debug.mjs target/stairwell-playable/dist [report.json]
+// bun qa/stairwell-physics-debug.mjs target/stairwell-playable/dist [report.json]
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";

@@ -7,8 +7,8 @@
 Из корня Git-копии SDK задайте абсолютный путь T к новому каталогу. Нужны Git, зависимости сборки Engine (Cargo, Rust stable), Chrome и собранный `tools/mauri/target/release/mauri` (стенд `start` собирает его в клоне с `MAURI_SDK`, указывающим на этот клон). Команда клонирует текущий HEAD без общих файлов Git, фиксирует ревизию, собирает Rust CLI и создаёт пустой game. Счётчик времени стартует после подготовки. Передайте новому исполнителю только brief.md, материалы, публичную справку и рабочий каталог. Для каждой попытки используйте отдельную сессию. Не показывайте эталон. Для строгого сравнения можно запускать из ревизии b37c031, где ещё нет решения.
 
 ```sh
-node qa/authoring/trial.mjs start "$T" independent
-node "$T/sdk/qa/authoring/trial.mjs" cli "$T" new-rust
+bun qa/authoring/trial.mjs start "$T" independent
+bun "$T/sdk/qa/authoring/trial.mjs" cli "$T" new-rust
 ```
 
 Вторая команда — первое действие исполнителя. Не выполняйте её заранее. Обёртка вызывает бинарник `mauri` с путём game; для инструментов каталога — `call ИМЯ JSON`. Она записывает длительность, успех, хеш импортируемой модели и признаки конфликта ревизии. Вызов conflict меняет цвет лампы в реальном проекте. Стенд проверяет отказ устаревшей операции, повторное чтение, успешное применение и сохранение цвета.
@@ -16,9 +16,9 @@ node "$T/sdk/qa/authoring/trial.mjs" cli "$T" new-rust
 Перед оценкой заполните metrics.json по журналу сессии. В otherCalls включите инструменты вне обёртки, включая прямой MCP и операции с файлами. Неизвестное оставляйте null. Время создания заканчивается при запуске grade, длительность самой оценки в него не входит. Последняя команда ниже собирает результаты нескольких каталогов.
 
 ```sh
-node "$T/sdk/qa/authoring/trial.mjs" grade "$T"
+bun "$T/sdk/qa/authoring/trial.mjs" grade "$T"
 MAURI_SDK="$T/sdk" "$T/sdk/tools/mauri/target/release/mauri" serve "$T/game"
-node qa/authoring/summary.mjs "$T"
+bun qa/authoring/summary.mjs "$T"
 ```
 
 Откройте адрес локального сервера, пройдите маршрут и оцените читаемость улицы, свет, видимость персонажа, доступность мебели и лестницы. Запишите рядом с report.json отдельный review.json с полями id из отчёта, accepted (логическое значение) и notes (наблюдения). Оценка человека может отклонить технически успешный результат. Например, проверка координат не замечает стену между камерой и персонажем.
@@ -32,9 +32,9 @@ node qa/authoring/summary.mjs "$T"
 Сценарный пример проверяет работоспособность самого стенда. Он исключён из независимой статистики. В новой Git-копии после фиксации файлов выполните команды ниже. Для запуска на старой ревизии запускайте start из её каталога, а reference.mjs и pack-reference.py из текущего.
 
 ```sh
-node qa/authoring/trial.mjs start "$T" scripted
-node qa/authoring/reference.mjs "$T"
-node "$T/sdk/qa/authoring/trial.mjs" grade "$T"
+bun qa/authoring/trial.mjs start "$T" scripted
+bun qa/authoring/reference.mjs "$T"
+bun "$T/sdk/qa/authoring/trial.mjs" grade "$T"
 MAURI_SDK="$T/sdk" "$T/sdk/tools/mauri/target/release/mauri" call game_native_capture "$T/game"
 python3 qa/authoring/pack-reference.py "$T" dist/review
 ```

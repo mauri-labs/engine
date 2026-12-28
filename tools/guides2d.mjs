@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {LIBRARY_MODULES} from './web-library.mjs'
@@ -544,7 +544,7 @@ export function guides2d() {
 }
 
 async function main(argv) {
-  if (argv.length) throw Error('Usage: node tools/guides2d.mjs')
+  if (argv.length) throw Error('Usage: bun tools/guides2d.mjs')
   process.stdout.write(guides2d())
 }
 

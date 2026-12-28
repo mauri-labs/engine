@@ -1,5 +1,5 @@
 // Rust `mauri` binary coverage for skinned outfit packing (asset_pack_skinned).
-// Usage: node qa/mauri-outfit.mjs <absolute-mauri-binary>
+// Usage: bun qa/mauri-outfit.mjs <absolute-mauri-binary>
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -13,7 +13,7 @@ import { splitSurveyor } from "./split-surveyor.mjs";
 
 const binArg = process.argv[2];
 if (!binArg || !isAbsolute(binArg)) {
-  console.error("Usage: node qa/mauri-outfit.mjs <absolute-mauri-binary>");
+  console.error("Usage: bun qa/mauri-outfit.mjs <absolute-mauri-binary>");
   process.exit(2);
 }
 

@@ -1,5 +1,5 @@
 // Executable acceptance: SQLite district store — restart, offline workshops, CAS.
-// Usage: node qa/district-store.mjs
+// Usage: bun qa/district-store.mjs
 // Isolated mkdtemp under OS temp only. Worker: --cas DB_PATH OWNER REVISION
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'

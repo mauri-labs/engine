@@ -1,4 +1,4 @@
-// node qa/stairwell-native-save.mjs target/stairwell-playable qa/results/stairwell-native-save.json
+// bun qa/stairwell-native-save.mjs target/stairwell-playable qa/results/stairwell-native-save.json
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";

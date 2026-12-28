@@ -85,7 +85,7 @@ mauri call asset_import "$project" '{"path":"sources/frame.sculta","name":"frame
 [Все измерения](../qa/results/forma-m3-pro.json) · [Сценарий сравнения](../qa/sculta-bench.py) · [Тест импорта и восстановления](../tools/sculta.test.mjs)
 
 ```sh
-SCULTA="$(command -v sculta)" node --test tools/sculta.test.mjs
+SCULTA="$(command -v sculta)" bun test --isolate tools/sculta.test.mjs
 # Тест вызывает Rust-бинарник через import {nativeBinary} from './fixtures/mauri.mjs'.
 # При необходимости задайте MAURI_BIN=/абсолютный/путь/к/mauri.
 # Для сравнения нужен отдельный Python с bpy 5.1.2.

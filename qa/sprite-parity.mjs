@@ -1,5 +1,5 @@
 // Browser pixel parity for web/2d sprite backends vs Canvas 2D.
-// Usage: node qa/sprite-parity.mjs
+// Usage: bun qa/sprite-parity.mjs
 // Playwright: tools/node_modules via tools/package.json, or PLAYWRIGHT_PATH package root.
 import {createRequire} from 'node:module'
 import {createServer} from 'node:http'

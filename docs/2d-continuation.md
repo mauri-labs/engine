@@ -36,12 +36,12 @@
 Из корня Engine нужны зависимости tools, Bun, Chrome, Rust stable с wasm32-unknown-unknown, графическое устройство и соседние Game SDK и Multiplayer SDK. Для проверки Arena дополнительно нужны соседняя Arena, wasm32-wasip2, psql и локальный образ PostgreSQL 17 Alpine. Сценарий создаёт временную базу в отдельном контейнере.
 
 ```sh
-npm --prefix tools test
+bun run --cwd tools test
 GAME_SDK_DIR=../game-sdk bash qa/check-2d.sh
 bash qa/check-continued.sh
 ARENA_TABLETOP=1 bash qa/arena-recovery.sh
-node --test ../game-sdk/tests/standalone.test.mjs
-node --test ../multiplayer-sdk/sdk/browser/{latest-input,session,motion,transport}.test.js
+bun test --isolate ../game-sdk/tests/standalone.test.mjs
+bun test --isolate ../multiplayer-sdk/sdk/browser/{latest-input,session,motion,transport}.test.js
 ```
 
 Основной и дополнительный сценарии печатают пути в `target/2d.*` и `target/continued.*`. Второй сохраняет `timeline.json`, позы крана, сборки Beacon и физического примера. Подробности таймера приведены в [описании временных отметок WebGPU](https://www.w3.org/TR/webgpu/#dictdef-gpurenderpasstimestampwrites).

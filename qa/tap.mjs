@@ -1,5 +1,5 @@
 // Stage 1 scenario A acceptance: tap microgame JS/TS parity in isolated staging.
-// Usage: node qa/tap.mjs [artifacts-dir]
+// Usage: bun qa/tap.mjs [artifacts-dir]
 import {createHash} from 'node:crypto'
 import {execFile} from 'node:child_process'
 import {copyFile, mkdir, mkdtemp, writeFile, rm} from 'node:fs/promises'
@@ -11,7 +11,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url'
 
 const execFileAsync = promisify(execFile)
 const engineRoot = fileURLToPath(new URL('..', import.meta.url))
-const tscBin = join(engineRoot, 'tools/node_modules/.bin/tsc')
+const tscCli = join(engineRoot, 'tools/node_modules/typescript/bin/tsc')
 const {runTwo} = await import(new URL('../tools/two.mjs', import.meta.url).href)
 
 const STAGE_FILES = [
@@ -47,8 +47,9 @@ async function stageCopy(stagingRoot) {
 
 async function strictTypecheck(stagingRoot) {
   await execFileAsync(
-    tscBin,
+    'bun',
     [
+      tscCli,
       '--strict',
       '--noEmit',
       '--module',

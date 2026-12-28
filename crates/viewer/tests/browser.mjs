@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { serveRoots } from '../../../qa/http.mjs';
 const { chromium } = createRequire(new URL('../../../tools/package.json', import.meta.url))('playwright-core');
 const fixture = fileURLToPath(new URL('fixtures', import.meta.url));
-if (!process.argv[2]) throw Error('Usage: node browser.mjs BINDINGS_DIR [REPORT.json]');
+if (!process.argv[2]) throw Error('Usage: bun browser.mjs BINDINGS_DIR [REPORT.json]');
 const refRevision='e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea';
 const refURL='https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/'+refRevision+'/Models/Fox/glTF-Binary/Fox.glb';
 const refHash='d97044e701822bac5a62696459b27d7b375aada5de8574ed4362edbba94771f7';

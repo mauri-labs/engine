@@ -1,5 +1,5 @@
 // Chrome smoke: exported relay dist (MAURI_INDEXEDDB=1) with real player.js and IndexedDB slots.
-// Usage: node qa/slot-player.mjs <exported-relay-dist>
+// Usage: bun qa/slot-player.mjs <exported-relay-dist>
 // Build the relay fixture with MAURI_INDEXEDDB=1 before running.
 // Loopback-only via qa/http.mjs; skips if Chrome is unavailable.
 import assert from 'node:assert/strict'
@@ -10,7 +10,7 @@ import {serveRoots} from './http.mjs'
 
 const gameArg = process.argv[2]
 if (!gameArg) {
-  console.error('Usage: node qa/slot-player.mjs <exported-relay-dist>')
+  console.error('Usage: bun qa/slot-player.mjs <exported-relay-dist>')
   process.exit(2)
 }
 

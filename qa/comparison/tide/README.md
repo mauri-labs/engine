@@ -8,9 +8,9 @@
 
 ```sh
 bun install --frozen-lockfile
-node build.mjs
-node --test rules.test.mjs
-node verify.mjs
+bun build.mjs
+bun test --isolate rules.test.mjs
+bun verify.mjs
 open dist/js/index.html
 ```
 
@@ -32,13 +32,13 @@ open dist/js/index.html
 ## Повторение измерений
 
 ```sh
-node bench.mjs
-node interaction.mjs
-node build.mjs --replay
-node replay.mjs
+bun bench.mjs
+bun interaction.mjs
+bun build.mjs --replay
+bun replay.mjs
 bash desktop-test.sh
-node report.mjs
-node dashboard-test.mjs
+bun report.mjs
+bun dashboard-test.mjs
 open dist/index.html
 ```
 

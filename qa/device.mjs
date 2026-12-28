@@ -1,4 +1,4 @@
-// On a paired, unlocked iPhone: QA_DEVICE=<device> QA_HOST=<Mac LAN address> node qa/device.mjs examples/arcade/dist report.json
+// On a paired, unlocked iPhone: QA_DEVICE=<device> QA_HOST=<Mac LAN address> bun qa/device.mjs examples/arcade/dist report.json
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';

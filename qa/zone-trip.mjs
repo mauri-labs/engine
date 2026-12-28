@@ -1,5 +1,5 @@
 // Standalone QA for a Runtime zone_trip capture JSON.
-// Usage: node qa/zone-trip.mjs CAPTURE_JSON
+// Usage: bun qa/zone-trip.mjs CAPTURE_JSON
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -690,7 +690,7 @@ if (underTest) {
 if (invokedDirectly && !underTest) {
   const capturePath = process.argv[2];
   if (!capturePath) {
-    console.error("Usage: node qa/zone-trip.mjs CAPTURE_JSON");
+    console.error("Usage: bun qa/zone-trip.mjs CAPTURE_JSON");
     process.exitCode = 1;
   } else {
     checkZoneTripCapture(capturePath)

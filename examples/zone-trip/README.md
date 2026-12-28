@@ -11,13 +11,13 @@
 ```sh
 mkdir -p captures
 cargo run --locked --manifest-path examples/zone-trip/Cargo.toml > captures/zone-trip.json
-node qa/zone-trip.mjs captures/zone-trip.json
+bun qa/zone-trip.mjs captures/zone-trip.json
 ```
 
 Опционально (нужен соседний `multiplayer-sdk`):
 
 ```sh
-node qa/zone-replication.mjs captures/zone-trip.json
+bun qa/zone-replication.mjs captures/zone-trip.json
 bun qa/zone-socket.mjs captures/zone-trip.json
 ```
 

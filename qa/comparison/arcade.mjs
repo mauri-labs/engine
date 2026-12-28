@@ -1,4 +1,4 @@
-// Usage: node qa/comparison/arcade.mjs results.json sdk=path godot=path [unity=path]
+// Usage: bun qa/comparison/arcade.mjs results.json sdk=path godot=path [unity=path]
 import {createRequire} from 'node:module';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';

@@ -257,7 +257,7 @@ const isMain = process.argv[1] && resolve(process.argv[1]) === __self;
 if (isMain) {
   const argv = process.argv.slice(2);
   if (argv.length !== 4) {
-    console.error("Usage: node tools/rust2d.mjs INPUT.wasm OUT_DIR canvas|webgl2|webgpu HOST.json");
+    console.error("Usage: bun tools/rust2d.mjs INPUT.wasm OUT_DIR canvas|webgl2|webgpu HOST.json");
     process.exit(1);
   }
   const [wasmArg, outArg, backendArg, hostArg] = argv;

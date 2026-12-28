@@ -184,9 +184,9 @@ const points = engine.posePoints();
 ## Переносимый прогон
 
 ```sh
-node qa/crowd-device.mjs DIST /tmp/crowd-site
+bun qa/crowd-device.mjs DIST /tmp/crowd-site
 python3 -m http.server 8080 --bind 127.0.0.1 --directory /tmp/crowd-site
-node qa/crowd-device-check.mjs http://127.0.0.1:8080/
+bun qa/crowd-device-check.mjs http://127.0.0.1:8080/
 ```
 
 Подставьте в DIST каталог свежей веб-сборки. Для телефона разместите содержимое
@@ -222,8 +222,8 @@ node qa/crowd-device-check.mjs http://127.0.0.1:8080/
 Для повтора передайте каталог dist свежей сборки и отдельный каталог отчётов.
 
 ```sh
-node qa/crowd-bench.mjs DIST OUTPUT webgl2 120
-node qa/crowd-bench.mjs DIST OUTPUT webgpu 120
+bun qa/crowd-bench.mjs DIST OUTPUT webgl2 120
+bun qa/crowd-bench.mjs DIST OUTPUT webgpu 120
 ```
 
 Время submit включает десериализацию кадра и вызов рендера на CPU.
@@ -292,14 +292,14 @@ engine.setCrowd({
 аргументом и используйте HTTPS.
 
 ```sh
-node qa/crowd-safari.mjs "$DEVICE_SITE" /tmp/ios-crowd 4444 webgl2
+bun qa/crowd-safari.mjs "$DEVICE_SITE" /tmp/ios-crowd 4444 webgl2
 ```
 
 При блокировке до запуска можно ждать разблокировки до часа. По умолчанию
 ожидание отключено. Для продолжения на том же телефоне добавьте `--resume`.
 
 ```sh
-IOS_UNLOCK_WAIT_SECONDS=360 node qa/crowd-safari.mjs "$DEVICE_SITE" /tmp/ios-crowd 4444 webgl2 --resume
+IOS_UNLOCK_WAIT_SECONDS=360 bun qa/crowd-safari.mjs "$DEVICE_SITE" /tmp/ios-crowd 4444 webgl2 --resume
 ```
 
 Каждый готовый файл появляется целиком. Повторный запуск проверяет параметры,
@@ -450,8 +450,8 @@ const reservation = swap.request(nextModelKeys)
 Пример для 100 человек и 120 кадров после прогрева
 
 ```sh
-MAURI_GPU_TIME=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
-MAURI_GPU_TIME=1 MAURI_SYNC_POSES=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
+MAURI_GPU_TIME=1 bun qa/crowd-bench.mjs DIST OUT webgpu 120 100
+MAURI_GPU_TIME=1 MAURI_SYNC_POSES=1 bun qa/crowd-bench.mjs DIST OUT webgpu 120 100
 ```
 
 ### Улица и составная модель
@@ -466,8 +466,8 @@ MAURI_GPU_TIME=1 MAURI_SYNC_POSES=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 
 разрешение, число кадров, прогрев и политику детализации.
 
 ```sh
-MAURI_STREET=1 MAURI_GPU_TIME=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
-MAURI_STREET=1 MAURI_GPU_TIME=1 MAURI_SPLIT_SURVEYOR=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
+MAURI_STREET=1 MAURI_GPU_TIME=1 bun qa/crowd-bench.mjs DIST OUT webgpu 120 100
+MAURI_STREET=1 MAURI_GPU_TIME=1 MAURI_SPLIT_SURVEYOR=1 bun qa/crowd-bench.mjs DIST OUT webgpu 120 100
 ```
 
 Обе части используют исходный скелет. Число треугольников сохраняется.

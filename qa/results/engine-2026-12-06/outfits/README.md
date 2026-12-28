@@ -24,7 +24,7 @@ game_viewer.js и game_viewer_bg.wasm в DIST. Для каждого вариа�
 ```sh
 for backend in webgl2 webgpu; do
   for split in 0 1; do
-    DG_SPLIT_SURVEYOR=$split node qa/crowd-bench.mjs "$DIST" "$OUT" "$backend" 120
+    DG_SPLIT_SURVEYOR=$split bun qa/crowd-bench.mjs "$DIST" "$OUT" "$backend" 120
   done
 done
 python3 qa/compare-outfits.py "$INDEPENDENT"

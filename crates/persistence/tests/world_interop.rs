@@ -1,7 +1,7 @@
 //! JS ↔ Rust two-way SQLite snapshot+receipt compatibility.
 //!
 //! Lead: `cargo test -p engine-persistence --features sqlite -- --ignored world_interop`
-//! Requires `node` on PATH. Temp DB lives under tempfile; Rust removes it on drop.
+//! Requires `bun` on PATH. Temp DB lives under tempfile; Rust removes it on drop.
 
 #![cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
 
@@ -35,22 +35,22 @@ mod paths {
     }
 }
 
-mod node {
+mod js {
     use super::*;
 
     /// Run one interop phase against the shared database path.
     pub fn run_phase(phase: &str, db: &Path) {
         let script = paths::interop_script();
-        let output = Command::new("node")
+        let output = Command::new("bun")
             .arg(&script)
             .arg(phase)
             .arg(db)
             .current_dir(paths::repo_root())
             .output()
-            .unwrap_or_else(|err| panic!("spawn node for {phase}: {err}"));
+            .unwrap_or_else(|err| panic!("spawn bun for {phase}: {err}"));
         assert!(
             output.status.success(),
-            "node {phase} failed (code {:?})\nstdout:\n{}\nstderr:\n{}",
+            "bun {phase} failed (code {:?})\nstdout:\n{}\nstderr:\n{}",
             output.status.code(),
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
@@ -59,13 +59,13 @@ mod node {
 }
 
 #[test]
-#[ignore = "needs node; lead runs with --include-ignored"]
+#[ignore = "needs Bun; lead runs with --include-ignored"]
 fn js_rust_sqlite_snapshot_receipt_interop() {
     let dir = tempfile::tempdir().expect("tempdir for interop db");
     let db = dir.path().join("world.db");
 
     // JS creates the world via tools/district-sqlite.mjs.
-    node::run_phase("seed", &db);
+    js::run_phase("seed", &db);
 
     {
         let store = SqliteWorldStore::open(&db).expect("open after JS seed");
@@ -123,5 +123,5 @@ fn js_rust_sqlite_snapshot_receipt_interop() {
     }
 
     // JS confirms load + exact replay of both receipts.
-    node::run_phase("confirm", &db);
+    js::run_phase("confirm", &db);
 }

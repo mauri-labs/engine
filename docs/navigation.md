@@ -96,5 +96,5 @@ let status = walker.advance(world, "player", 3.0, engine_core::DT);
 [Демонстрация](../qa/fixtures/detour/logic.rs) проверяет два варианта прохода с одной подвижной перегородкой. В широком помещении персонаж обходит её, в узком ждёт появления прохода. В обоих случаях игра проверяет опору каждый такт. Строгий режим `game_route.walk` по-прежнему сообщает об отклонении от заданного пути. Для проверки поведения NPC используйте шаги с проверками состояния, как в [примере](../qa/fixtures/detour/create.mjs).
 
 ```sh
-node tools/detour-acceptance.mjs NEW_DIRECTORY OUTPUT
+bun tools/detour-acceptance.mjs NEW_DIRECTORY OUTPUT
 ```

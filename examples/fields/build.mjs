@@ -7,7 +7,7 @@ import {gzipSync} from 'node:zlib'
 const {build}=createRequire(new URL('../../tools/package.json',import.meta.url))('esbuild')
 const root=fileURLToPath(new URL('../../',import.meta.url))
 const [, , dest, mode]=process.argv
-if(!dest || !['js','wasm'].includes(mode))throw Error('Usage: node examples/fields/build.mjs OUT js|wasm')
+if(!dest || !['js','wasm'].includes(mode))throw Error('Usage: bun examples/fields/build.mjs OUT js|wasm')
 const out=resolve(dest)
 const wasmPath='target/wasm32-unknown-unknown/release/mauri_grid2.wasm'
 const wasm=mode==='wasm' ? await readFile(join(root,wasmPath)) : null

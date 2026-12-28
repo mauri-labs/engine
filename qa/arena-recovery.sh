@@ -45,6 +45,6 @@ if [[ "${ARENA_TABLETOP:-0}" == 1 ]]; then
   docker exec "$db" createdb -U postgres tabletop
   export MAURI_MATCH_TEST_DATABASE_URL="${MAURI_MATCH_TEST_DATABASE_URL%/*}/tabletop"
   export PLAYWRIGHT_ROOT="${PLAYWRIGHT_ROOT:-$engine/tools}"
-  export MAURI_FIXTURE_PORT=$(node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+  export MAURI_FIXTURE_PORT=$(bun -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
   bash scripts/check-tabletop.sh "$engine"
 fi

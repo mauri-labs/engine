@@ -10,7 +10,7 @@ const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 // A compilation cache stores flattened JSON only. GLB bytes are independent
 // inputs to the asset cooker and clip validation still runs on cache hits.
 export async function sceneCompiler(root) {
-  const compiler = await Promise.all(["compose.mjs","probe-bake.mjs","radiance-hdr.mjs","uv-atlas.mjs","spatial.mjs","scenes.mjs","scene-cache.mjs","package-lock.json"]
+  const compiler = await Promise.all(["compose.mjs","probe-bake.mjs","radiance-hdr.mjs","uv-atlas.mjs","spatial.mjs","scenes.mjs","scene-cache.mjs","bun.lock"]
     .map(async name=>hash(await readFile(new URL(name,import.meta.url)))));
   const schemas=["components.schema.json","resources.schema.json"];
   const hashes=new Map();

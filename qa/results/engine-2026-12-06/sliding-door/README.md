@@ -13,9 +13,9 @@
 Укажите новый каталог GAME. Из корня SDK выполните следующие команды.
 
 ```sh
-node qa/fixtures/sliding-door/create.mjs "$GAME"
-node tools/cli.mjs build "$GAME"
-node tools/sliding-door-acceptance.mjs "$GAME/dist" "$OUT"
+bun qa/fixtures/sliding-door/create.mjs "$GAME"
+bun tools/cli.mjs build "$GAME"
+bun tools/sliding-door-acceptance.mjs "$GAME/dist" "$OUT"
 ```
 
-[Логика сцены](../../../fixtures/sliding-door/logic.rs) использует два независимых объекта для физики и изображения. [Браузерная проверка](../../../../tools/sliding-door-acceptance.mjs) подаёт движение и команду взаимодействия в экспортированную игру. Для ручной проверки запустите `node tools/cli.mjs serve "$GAME"`. Сценарий покрывает прямолинейное движение с фиксированной ориентацией.
+[Логика сцены](../../../fixtures/sliding-door/logic.rs) использует два независимых объекта для физики и изображения. [Браузерная проверка](../../../../tools/sliding-door-acceptance.mjs) подаёт движение и команду взаимодействия в экспортированную игру. Для ручной проверки запустите `bun tools/cli.mjs serve "$GAME"`. Сценарий покрывает прямолинейное движение с фиксированной ориентацией.

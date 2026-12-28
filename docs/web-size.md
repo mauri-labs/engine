@@ -30,8 +30,8 @@ export MAURI_BIN="$PWD/tools/mauri/target/release/mauri"
 # для актуальной сборки игры используйте mauri:
 mauri build "$GAME"
 mauri serve "$GAME"
-node tools/reflection-acceptance.mjs "$GAME/dist" "$OUT/images"
-node qa/crowd-bench.mjs "$GAME/dist" "$OUT/crowd" webgl2 120 100
+bun tools/reflection-acceptance.mjs "$GAME/dist" "$OUT/images"
+bun qa/crowd-bench.mjs "$GAME/dist" "$OUT/crowd" webgl2 120 100
 ```
 
 Профиль Cargo `web-viewer` применяется только в сборщике браузерного рендерера. Профили отдельных игр и нативных программ остаются под контролем их проектов.
@@ -40,7 +40,7 @@ node qa/crowd-bench.mjs "$GAME/dist" "$OUT/crowd" webgl2 120 100
 
 ## Замер 6 декабря 2026
 
-[Размеры и SHA-256](../qa/results/engine-2026-12-06/web-size/profiles.json) получены командой `node qa/viewer-size.mjs old=OLD/dist new=NEW/dist`. Складываем JS и WASM рендерера без HTTP-заголовков.
+[Размеры и SHA-256](../qa/results/engine-2026-12-06/web-size/profiles.json) получены командой `bun qa/viewer-size.mjs old=OLD/dist new=NEW/dist`. Складываем JS и WASM рендерера без HTTP-заголовков.
 
 | Профиль | gzip, байт |
 |---|---:|

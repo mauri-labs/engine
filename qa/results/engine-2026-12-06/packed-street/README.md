@@ -18,9 +18,9 @@
 ```sh
 out=$(mktemp -d)
 for api in webgpu webgl2; do
-  DG_STREET=1 DG_GPU_TIME=1 DG_PACK_SURVEYOR=1 node qa/crowd-bench.mjs "$DIST" "$out" "$api" 120 100
+  DG_STREET=1 DG_GPU_TIME=1 DG_PACK_SURVEYOR=1 bun qa/crowd-bench.mjs "$DIST" "$out" "$api" 120 100
 done
-node qa/packed-street.mjs "$out"
+bun qa/packed-street.mjs "$out"
 ```
 
 Повторная проверка сохранённых данных
@@ -30,5 +30,5 @@ d=qa/results/engine-2026-12-06/packed-street
 out=$(mktemp -d)
 cp "$d"/*.png "$out/"
 for f in "$d"/*.json.gz; do gzip -dc "$f" > "$out/$(basename "$f" .gz)"; done
-node qa/packed-street.mjs "$out"
+bun qa/packed-street.mjs "$out"
 ```

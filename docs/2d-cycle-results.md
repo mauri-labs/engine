@@ -34,10 +34,10 @@
 Из корня Engine при установленных зависимостях tools, Chrome, Bun, Rust stable с целью wasm32, графической сессии и соседних SDK. На macOS нужен Swift для проверки оболочки.
 
 ```sh
-npm --prefix tools test
+bun run --cwd tools test
 GAME_SDK_DIR=../game-sdk bash qa/check-2d.sh
-node qa/forest-2d.mjs
-node --test ../multiplayer-sdk/sdk/browser/{latest-input,session,motion,transport}.test.js
+bun qa/forest-2d.mjs
+bun test --isolate ../multiplayer-sdk/sdk/browser/{latest-input,session,motion,transport}.test.js
 ```
 
 Сценарий создаёт отдельный каталог `target/2d.*`. В нём находятся игры, локальные пакеты, снимки экрана и `trace.json`. Проверка на компьютере не заменяет испытания на устройствах. Запуск без соседних SDK пропускает соответствующие интеграции.

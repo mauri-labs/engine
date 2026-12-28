@@ -1,6 +1,6 @@
 // Chrome QA: URL/bitmap lifetime via web/2d/resources public APIs.
 // Real decode, pixels, revoke/close; local ephemeral server. No fake timers.
-// Usage: node qa/2d-texture-release.mjs
+// Usage: bun qa/2d-texture-release.mjs
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import {fileURLToPath} from 'node:url'

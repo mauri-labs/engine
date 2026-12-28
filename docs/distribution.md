@@ -42,6 +42,6 @@ mauri build ../my-game
 python3 qa/package.py arcade --out ../artifacts
 ```
 
-`mauri new` создаёт 2D-проект; для Rust/3D используйте `new-rust`. Опциональные Node-тесты: `npm ci --prefix tools`, затем скрипты в `qa/` и `tools/*.test.mjs` с `import {nativeBinary} from './fixtures/mauri.mjs'`.
+`mauri new` создаёт 2D-проект; для Rust/3D используйте `new-rust`. Опциональные Node-тесты: `bun install --cwd tools --frozen-lockfile`, затем скрипты в `qa/` и `tools/*.test.mjs` с `import {nativeBinary} from './fixtures/mauri.mjs'`.
 
 После распаковки игрового ZIP запустите из его каталога `python3 -m http.server 8000`, откройте `http://localhost:8000/` и проверьте движение и взаимодействие. Публиковать надо всё содержимое игрового ZIP, включая каталог лицензий.

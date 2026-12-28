@@ -1,4 +1,4 @@
-// Run with node qa/web-widgets.mjs after installing the tools/ dependencies.
+// Run with bun qa/web-widgets.mjs after installing the tools/ dependencies.
 import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
 

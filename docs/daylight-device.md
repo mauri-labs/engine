@@ -11,9 +11,9 @@
 Из корня Engine выполните следующие команды, подставив свободный каталог и адрес компьютера в локальной сети.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/daylight
+bun qa/fixtures/daylight/create.mjs /tmp/daylight
 mauri build /tmp/daylight
-node qa/daylight-device.mjs /tmp/daylight/dist /tmp/phone.json LAN_IP
+bun qa/daylight-device.mjs /tmp/daylight/dist /tmp/phone.json LAN_IP
 ```
 
 Откройте выданную ссылку на телефоне. Оставьте вкладку на переднем плане до сообщения о завершении. Сервер раздаёт только указанный экспорт и принимает отчёт по временной ссылке. Остановите его после проверки. Таймер завершает процесс через 30 минут.

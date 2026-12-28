@@ -23,14 +23,14 @@
 Из корня движка выполните
 
 ```sh
-ENGINE_VIEWER_PROFILE=release node tools/cli.mjs build examples/switchpost
+ENGINE_VIEWER_PROFILE=release bun tools/cli.mjs build examples/switchpost
 DIST=examples/switchpost/dist
 for backend in webgl2 webgpu; do
   for scene in fixed moving; do
-    node qa/pose-contact.mjs "$DIST" "/tmp/$scene-$backend.json" "$backend" "$scene"
+    bun qa/pose-contact.mjs "$DIST" "/tmp/$scene-$backend.json" "$backend" "$scene"
   done
 done
-node qa/contact-recovery.mjs "$DIST"
+bun qa/contact-recovery.mjs "$DIST"
 ```
 
 Последний тест проверяет восстановление точного интервала, времени подготовки и удаление назначения при смене состава группы.

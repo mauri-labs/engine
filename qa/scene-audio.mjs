@@ -1,5 +1,5 @@
 // Chrome smoke: real Web Audio lifecycle for spatial-audio + input-bindings.
-// Usage: node qa/scene-audio.mjs
+// Usage: bun qa/scene-audio.mjs
 // Loopback-only via qa/http.mjs; silent in-memory audio; skip if Chrome missing.
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'

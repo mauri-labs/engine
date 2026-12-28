@@ -15,4 +15,4 @@ export PGPORT=$(docker port "$db" 5432/tcp | sed 's/^127.0.0.1://')
 export MAURI_MATCH_TEST_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:$PGPORT/convoy"
 for _ in {1..50}; do if pg_isready -q; then break; fi; sleep .3; done
 unset MAURI_LOBBY_JSON_GAMES MAURI_FIXTURE_PORT MAURI_MATCH_RESULT_URL
-node qa/convoy.mjs
+bun qa/convoy.mjs

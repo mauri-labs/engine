@@ -3,7 +3,7 @@
  * second classic 3D game (examples/puzzle, after arcade in GUIDE.ru.md).
  *
  * Fresh temp copy of scene.json only (no project source mutation).
- * Run: node --test qa/scene-repair.mjs
+ * Run: bun test --isolate qa/scene-repair.mjs
  */
 import test from "node:test";
 import assert from "node:assert/strict";

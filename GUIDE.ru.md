@@ -12,7 +12,7 @@
 
 Создайте проект командой `mauri call starter . '{"name":"rts","out":"my-outpost"}'`. В каталоге my-outpost откройте index.html. Исходная точка входа для правок находится в main.mjs. Список вариантов доступен через `mauri call starter . '{}'` и одноимённую операцию MCP.
 
-Команда `bash qa/check-continuation.sh` собирает «Медный перевал», «Дальний причал», 12 стартовых проектов и 47 модулей с типами. Нужны Node 24, Rust stable с wasm32-unknown-unknown, зависимости tools и Chrome. Это стенд QA, не авторский CLI. [Порядок запуска локального конвоя и границы проверки](docs/gameplay-results.md).
+Команда `bash qa/check-continuation.sh` собирает «Медный перевал», «Дальний причал», 12 стартовых проектов и 47 модулей с типами. Нужны Bun 1.5.0, Rust stable с wasm32-unknown-unknown, зависимости tools и Chrome. Это стенд QA, не авторский CLI. [Порядок запуска локального конвоя и границы проверки](docs/gameplay-results.md).
 
 ## Запустить игру
 

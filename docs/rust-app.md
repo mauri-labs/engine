@@ -16,7 +16,7 @@
 
 ## Измерение в браузере
 
-В отдельном запуске Playwright добавьте [счётчики проходов](../qa/browser-pass-counters.cjs) и [счётчики WASM](../qa/browser-wasm-counters.cjs) через `page.addInitScript` до первого перехода. Обе функции экспортированы в CommonJS. Создавайте новую страницу для каждого устройства. Включайте `window.timing` только на измеряемом участке. Проверка самих инструментов выполняется командой `node --test qa/browser-{pass,wasm}-counters.test.cjs` в Bash с Node 24.
+В отдельном запуске Playwright добавьте [счётчики проходов](../qa/browser-pass-counters.cjs) и [счётчики WASM](../qa/browser-wasm-counters.cjs) через `page.addInitScript` до первого перехода. Обе функции экспортированы в CommonJS. Создавайте новую страницу для каждого устройства. Включайте `window.timing` только на измеряемом участке. Проверка самих инструментов выполняется командой `bun test --isolate qa/browser-{pass,wasm}-counters.test.cjs` в Bash с Node 24.
 
 - `window.measure` содержит число вызовов рисования, загрузок и объём записей в буферы. При `window.hasTimer` массив `gpu` содержит суммы времени отдельных проходов в миллисекундах на отправку команд. Несколько отправок могут относиться к одному кадру. Копирование, ожидание и вывод на экран сюда не входят. Последние результаты могут ещё ожидать ответа устройства.
 - `window.readWasmCounters()` возвращает число асинхронных созданий экземпляров в текущей странице, суммарный размер живой экспортированной линейной памяти без повторного учёта и число вызовов обёрнутых функций импорта. Память фоновых исполнителей и синхронно созданных экземпляров в этот счётчик не попадает.
@@ -49,7 +49,7 @@ python3 -B qa/replay-compare.py --self-test
 
 [Рендерер](../crates/render/src/presentation.rs) разрешает MSAA в цветовую текстуру сцены и линейно масштабирует её до размера поверхности. Затем egui рисует поверх неё в физическом разрешении. При совпадении размеров движок сразу рисует на поверхность. Смена качества не пересоздаёт canvas и не меняет координаты ввода.
 
-[Тесты размеров](../crates/app/src/resolution.rs) запускаются через `cargo +stable test --locked -p mauri-app --lib resolution`. В запущенном стенде Pocket Redline выполните `node tools/hidpi-smoke.mjs` из каталога игры. В окне 1280×720 при DPR 2 для трёх настроек ожидаются сцены 1024×576, 1280×720 и 1600×900. Скрипт проверяет canvas 2560×1440, попиксельное совпадение текста кнопки на разных уровнях внутри каждого бэкенда и изменение размера окна.
+[Тесты размеров](../crates/app/src/resolution.rs) запускаются через `cargo +stable test --locked -p mauri-app --lib resolution`. В запущенном стенде Pocket Redline выполните `bun tools/hidpi-smoke.mjs` из каталога игры. В окне 1280×720 при DPR 2 для трёх настроек ожидаются сцены 1024×576, 1280×720 и 1600×900. Скрипт проверяет canvas 2560×1440, попиксельное совпадение текста кнопки на разных уровнях внутри каждого бэкенда и изменение размера окна.
 
 ## Проверка устройства при запуске
 
@@ -67,7 +67,7 @@ python3 -B qa/replay-compare.py --self-test
 
 Для фонового чтения вызовите `mauri_ios_set_asset_wake(host, wake)` сразу после открытия хоста. Функция `void wake(void)` вызывается из потока чтения. Поставьте в главную очередь возобновление CADisplayLink для активного UIView. Хост передаст полученные байты игре на следующем кадре. В очереди может остаться уведомление после закрытия UIView, поэтому не захватывайте в нём указатель на Host. Без регистрации обработчика сохраняется синхронное чтение.
 
-Для воспроизведения в рабочем дереве Pocket Redline на Mac arm64 выполните `DG_AUTO_PUBLISH=0 bash tools/ios.sh simulator`, откройте симулятор iPhone и выполните команды ниже. Браузерный тест запускается отдельно через `node tools/touch-smoke.mjs` при работающем локальном сервере игры.
+Для воспроизведения в рабочем дереве Pocket Redline на Mac arm64 выполните `DG_AUTO_PUBLISH=0 bash tools/ios.sh simulator`, откройте симулятор iPhone и выполните команды ниже. Браузерный тест запускается отдельно через `bun tools/touch-smoke.mjs` при работающем локальном сервере игры.
 
 ```sh
 xcrun simctl install booted target/iphone/Xcode/Build/Products/Release-iphonesimulator/Redline.app
@@ -86,14 +86,14 @@ cargo +stable test --locked -p mauri-app -p mauri-vehicle --features mauri-vehic
 
 ```sh
 export DG_AUTO_PUBLISH=0
-npm test
-npm run release -- --check
-npm run build:macos -- --prepared
+bun run test
+bun run release -- --check
+bun run build:macos -- --prepared
 ENGINE_SAVE_DIR="$PWD/target/test-save" "dist/Pocket Redline.app/Contents/MacOS/pocket-redline" --trace=1 --frames=170 --start=1 --track=kitchen --camera=3 --opponents=5
-npm run dev
+bun run dev
 ```
 
-Во втором терминале игры запустите `npm run test:web` и `node tools/check-grid.mjs`. Первый сценарий сверяет backend и трассу, проверяет паузу, рестарт и выход. Второй перебирает машины, проверяет сетку соперников и ответы HTTP 206. Наборы данных потребителя и его закрытые модели не требуются для тестов самого SDK.
+Во втором терминале игры запустите `bun run test:web` и `bun tools/check-grid.mjs`. Первый сценарий сверяет backend и трассу, проверяет паузу, рестарт и выход. Второй перебирает машины, проверяет сетку соперников и ответы HTTP 206. Наборы данных потребителя и его закрытые модели не требуются для тестов самого SDK.
 
 
 ## Подготовка Web Audio

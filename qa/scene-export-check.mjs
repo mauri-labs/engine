@@ -1,8 +1,8 @@
 /**
  * Scoped QA for staged web export directories (dist / export stage).
  *
- * Usage: node qa/scene-export-check.mjs DIR
- * Tests:  node --test qa/scene-export-check.mjs
+ * Usage: bun qa/scene-export-check.mjs DIR
+ * Tests:  bun test --isolate qa/scene-export-check.mjs
  *
  * Verifies inventory + concrete generated WASM/JS, that browser client
  * local imports resolve inside DIR, and rejects node:/absolute imports plus
@@ -280,7 +280,7 @@ export async function checkSceneExport(dir) {
 }
 
 async function main(dir) {
-  if (!dir) throw Error('Usage: node qa/scene-export-check.mjs DIR')
+  if (!dir) throw Error('Usage: bun qa/scene-export-check.mjs DIR')
   const report = await inspectSceneExport(dir)
   process.stdout.write(JSON.stringify(report, null, 2) + '\n')
   if (!report.ok) process.exitCode = 1

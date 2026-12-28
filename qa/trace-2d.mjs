@@ -1,5 +1,5 @@
 // Node QA: web/2d/trace.mjs + breakwater rules, replay parity, wasm field, owner lifetime.
-// Usage: node qa/trace-2d.mjs report.json
+// Usage: bun qa/trace-2d.mjs report.json
 import assert from 'node:assert/strict'
 import {mkdir, readFile, writeFile} from 'node:fs/promises'
 import {dirname, resolve} from 'node:path'

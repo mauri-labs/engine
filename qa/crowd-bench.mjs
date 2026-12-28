@@ -1,4 +1,4 @@
-// node qa/crowd-bench.mjs DIST OUTPUT_DIR [webgl2|webgpu] [frames] [population]
+// bun qa/crowd-bench.mjs DIST OUTPUT_DIR [webgl2|webgpu] [frames] [population]
 import {createRequire} from "node:module";
 import {mkdir,writeFile,readFile} from "node:fs/promises";
 import {join,resolve} from "node:path";

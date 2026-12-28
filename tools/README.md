@@ -48,7 +48,7 @@ For a desktop window running your own game logic, run `mauri native ../my-game`.
 
 ### Optional JavaScript QA in this checkout
 
-Authoring uses only the Rust binary. Repository tests under `qa/` and some `tools/*.test.mjs` files are optional and need Node.js. They resolve the executable with `import {nativeBinary} from '../tools/fixtures/mauri.mjs'` (use a relative path from each script to [fixtures/mauri.mjs](fixtures/mauri.mjs)) or `MAURI_BIN`. `npm ci --prefix tools` installs dependencies for those JS unit tests, not for day-to-day CLI or MCP use.
+Authoring uses only the Rust binary. Repository tests under `qa/` and some `tools/*.test.mjs` files are optional and need Bun 1.5.0. They resolve the executable with `import {nativeBinary} from '../tools/fixtures/mauri.mjs'` (use a relative path from each script to [fixtures/mauri.mjs](fixtures/mauri.mjs)) or `MAURI_BIN`. `bun install --cwd tools --frozen-lockfile` installs dependencies for those JS unit tests, not for day-to-day CLI or MCP use.
 
 ## Project transactions and captures
 
@@ -99,8 +99,8 @@ Register an image with an ID in the manifest's `assets` map. Assign the ID to `c
 Stage a selection in a fresh directory and print the API from its declarations.
 
 ```sh
-node tools/web-library.mjs ../harbor-sdk --types 2d/frame 2d/paint 2d/camera
-node tools/reference2d.mjs ../harbor-sdk
+bun tools/web-library.mjs ../harbor-sdk --types 2d/frame 2d/paint 2d/camera
+bun tools/reference2d.mjs ../harbor-sdk
 ```
 
 ## Import art
@@ -154,8 +154,8 @@ Each replay entry is a route step with `ticks` and `input`. Add `"capture":true`
 Each replay entry specifies `ticks` and `input`. The process emits JSON containing final state, renderer backend and browser errors. Compare the game tick, entities and HUD in automated tests. Use screenshots to inspect labels and placement.
 
 ```sh
-npm test --prefix tools
-node tools/agent-e2e.mjs
+bun run --cwd tools test
+bun tools/agent-e2e.mjs
 ```
 
 Both are optional checkout QA and require Node plus a built `mauri` (or `MAURI_BIN`). The first includes a real Blender source and external texture reimport test when `BLENDER` is set. The second drives MCP on the Rust binary: it creates an independent external project and a custom glTF, adds a typed component, edits its Rust rule, verifies a stale revision is rejected and builds through the job API. It launches WebGL 2, moves the custom mesh onto a sensor, checks that the door opened, captures a PNG and triggers a transition into a second scene that unloads the first asset.
@@ -211,7 +211,7 @@ This produces `assets/cliff.glb` and `assets/cliff.lod1.glb`. Set the distance i
 
 The player starts with the selected visible tier. In this example, a receding object switches beyond 27.5 units and an approaching object switches below 22.5. Distance uses the entity's world origin and camera eye. During a web fetch, the previous mesh stays visible. The host releases it after the last visible instance stops using it. Crossing a threshold can briefly allocate both models, including their textures. Different instances at different distances may need both models at the same time. Loading is serial in the browser and synchronous in the native player. The geometry switch is discrete. For very large objects choose an origin and threshold that fit their silhouettes.
 
-Optional checkout QA: `node tools/lod-e2e.mjs` (Node, `MAURI_BIN`) checks the startup request, both hysteresis directions, visible fallback during an artificially delayed request, shared assets, triangle counts, released GPU buffers and centre/background pixels on WebGPU and WebGL 2.
+Optional checkout QA: `bun tools/lod-e2e.mjs` (Node, `MAURI_BIN`) checks the startup request, both hysteresis directions, visible fallback during an artificially delayed request, shared assets, triangle counts, released GPU buffers and centre/background pixels on WebGPU and WebGL 2.
 
 The ratio requests a triangle count subject to an error limit of 0.5% and locked borders. Small or seam-heavy geometry can retain most triangles. The optional LOD path currently supports rigid opaque geometry. The full-detail path handles skins and clips.
 
@@ -447,9 +447,9 @@ Reproduce the [flight results](../qa/results/engine-2026-12-06/flight/)
 with a fresh GAME directory.
 
 ```sh
-node tools/stairwell-e2e.mjs --flight GAME
-node tools/walk-acceptance.mjs GAME OUTPUT
-node tools/support-acceptance.mjs ANOTHER_EMPTY_GAME OUTPUT
+bun tools/stairwell-e2e.mjs --flight GAME
+bun tools/walk-acceptance.mjs GAME OUTPUT
+bun tools/support-acceptance.mjs ANOTHER_EMPTY_GAME OUTPUT
 ```
 
 These acceptance scripts are optional Node QA and call the Rust binary via `MAURI_BIN` / `nativeBinary()`.
@@ -579,9 +579,9 @@ The comparison uses a fixed camera, both shadow settings, two views, three
 times per named clip and five populations of identical actors.
 
 ```sh
-node qa/rigid-outfit.mjs "$DIST" source.glb packed.glb gl.json webgl2
-node qa/rigid-outfit.mjs "$DIST" source.glb packed.glb gpu.json webgpu
-node qa/rigid-summary.mjs gl.json gpu.json
+bun qa/rigid-outfit.mjs "$DIST" source.glb packed.glb gl.json webgl2
+bun qa/rigid-outfit.mjs "$DIST" source.glb packed.glb gpu.json webgpu
+bun qa/rigid-summary.mjs gl.json gpu.json
 ```
 
 Inspect pixel differences and the intended population. Repeated rigid actors
@@ -597,15 +597,15 @@ From the Engine root use `mauri project2d DIR JSON` or `mauri call project_2d DI
 * `mauri watch2d DIR` monitors the entry point, manifest, scenes and declared assets. It emits one JSON object per event with revisions, changed files and affected resources. Errors go to stderr. The caller decides when to refresh the running game. [Hot reload test](../qa/hot-asset.mjs) shows the browser side.
 * Use `op: "batch"` with `edits` containing one entry per scene file. Pass the relative filename in `scene`, the SHA-256 of its exact bytes as `expectedRevision` and an array of `changes`. Change operations support `{node,set}`, `{insert,parent}`, `{node,remove:true}` and `{node,components:{merge,remove}}`. Only explicit stored nodes are writable. Set `dryRun:true` for validation. Submit the returned `undo` object after a write to revert, then submit the next undo to redo. [MCP example](../qa/project-batch.mjs) covers stale revisions. Each write uses a temporary file. Rollback after a write failure does not guarantee recovery from process termination. Serialize writers.
 * Use `{"op":"registry","action":"discover"}` to list local `extensions/<id>/plugin.json` manifests. Supply `{"id":"weather","api":1,"requires":[],"entry":"index.mjs"}` with a named `setup` export in the entry. `{"op":"registry","action":"enable","packages":["weather"]}` includes dependencies, writes `.mauri2d/registry.lock.json` and generates `.mauri2d/registry.mjs`. Import its `plugins` array and pass it to `createExtensions().install(plugins)`. Use `inspect` for entry hash verification and `disable` to remove a package with its dependents. This is trusted local code. Transitive imports are outside the entry hash.
-* Generate the guide with `node tools/guides2d.mjs > docs/2d-modules.md` and run `node qa/module-examples.mjs` to check syntax and named exports. Generate API signatures from a typed library directory with `node tools/reference2d.mjs DIR`.
+* Generate the guide with `bun tools/guides2d.mjs > docs/2d-modules.md` and run `bun qa/module-examples.mjs` to check syntax and named exports. Generate API signatures from a typed library directory with `bun tools/reference2d.mjs DIR`.
 
 ## Gameplay modules and NPC diagnostics
 
 The [gameplay roadmap](../docs/gameplay-roadmap.md) and [coverage matrix](../docs/gameplay-results.md) track what is implemented. Run from the Engine root with the sibling Multiplayer SDK checkout for the Protobuf fixture. The tools accept JSON data, do not import scripts from the inspected game, and do not write simulation state to disk.
 
 ```sh
-node tools/web-library.mjs target/my-agent --types gameplay/actions gameplay/perception gameplay/planner
-node tools/reference2d.mjs target/my-agent gameplay
+bun tools/web-library.mjs target/my-agent --types gameplay/actions gameplay/perception gameplay/planner
+bun tools/reference2d.mjs target/my-agent gameplay
 mauri call gameplay . '{"op":"action.simulate","data":{"plans":{"ada":{"action":"serve","ticks":2,"locks":["desk"]}},"ticks":1}}'
 mauri call gameplay . '{"op":"npc.plan","data":{"facts":{"hungry":true},"goal":{"hungry":false},"actions":[{"id":"eat","requires":{"hungry":true},"effects":{"hungry":false}}]}}'
 mauri call starter . '{}'

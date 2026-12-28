@@ -42,7 +42,7 @@ fn update_pose(world: &mut engine_core::World, moving: bool, greeting: bool) -> 
 cargo test --locked -p engine-core --test animation
 cargo test --locked -p engine-render --lib
 cargo build --locked -p engine-viewer --bin engine-viewer
-node qa/animation-blends.mjs examples/switchpost/dist target/debug/engine-viewer
+bun qa/animation-blends.mjs examples/switchpost/dist target/debug/engine-viewer
 ```
 
 ## Ходьба, прыжок и приземление

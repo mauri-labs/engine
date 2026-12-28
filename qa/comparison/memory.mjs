@@ -7,7 +7,7 @@ import {serveRoots} from '../http.mjs';
 const ps=promisify(execFile);
 const {chromium}=createRequire(new URL('../../tools/package.json',import.meta.url))('playwright-core');
 const [out,...args]=process.argv.slice(2);
-if(process.platform!=='darwin'||!out||!args.length) throw Error('Usage on macOS: node qa/comparison/memory.mjs out.json sdk=directory godot=directory');
+if(process.platform!=='darwin'||!out||!args.length) throw Error('Usage on macOS: bun qa/comparison/memory.mjs out.json sdk=directory godot=directory');
 const roots=Object.fromEntries(args.map(pair=>pair.split('=')));
 const {server,port}=await serveRoots(roots);
 async function snapshot(pid) {

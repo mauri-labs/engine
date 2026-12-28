@@ -1,8 +1,8 @@
 /**
  * Concise Chrome QA for staged arcade + puzzle web export dirs.
  *
- * Usage: node qa/runtime-pair.mjs ARCADE_DIST PUZZLE_DIST
- * Tests:  node --test qa/runtime-pair.mjs
+ * Usage: bun qa/runtime-pair.mjs ARCADE_DIST PUZZLE_DIST
+ * Tests:  bun test --isolate qa/runtime-pair.mjs
  *
  * Serves both dists through qa/http.mjs. Uses installed Chrome and
  * Playwright from tools (same conventions as qa/material-channels.mjs).
@@ -148,7 +148,7 @@ export function buildReport(input) {
 export async function assertDistDir(dir, label) {
   if (!dir || typeof dir !== 'string') {
     throw new Error(
-      'Usage: node qa/runtime-pair.mjs ARCADE_DIST PUZZLE_DIST',
+      'Usage: bun qa/runtime-pair.mjs ARCADE_DIST PUZZLE_DIST',
     )
   }
   const root = resolve(dir)

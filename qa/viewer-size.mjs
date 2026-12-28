@@ -1,4 +1,4 @@
-// node qa/viewer-size.mjs release=old/dist compact=new/dist
+// bun qa/viewer-size.mjs release=old/dist compact=new/dist
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {createHash} from 'node:crypto'

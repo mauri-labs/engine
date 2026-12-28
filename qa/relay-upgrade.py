@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as tmp:
         game = root / "examples/relay"
         (game / "examples").mkdir()
         shutil.copyfile(sdk / "qa/relay-upgrade.rs",game / "examples/upgrade.rs")
-        subprocess.run(["node","--input-type=module","-e",
+        subprocess.run(["bun","-e",
             "import {prepareSceneContent} from './tools/project.mjs';import {resolve} from 'node:path';await prepareSceneContent(resolve('examples/relay'),resolve('examples/relay/cooked'))"],
             cwd=root,check=True)
         args = ["cargo","+stable","run","--quiet","--example","upgrade"]

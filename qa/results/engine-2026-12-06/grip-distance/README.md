@@ -16,9 +16,9 @@
 Для повтора из корня движка
 
 ```sh
-ENGINE_VIEWER_PROFILE=release node tools/cli.mjs build examples/switchpost
+ENGINE_VIEWER_PROFILE=release bun tools/cli.mjs build examples/switchpost
 for b in webgl2 webgpu; do
-  node qa/grip-distance.mjs examples/switchpost/dist "/tmp/grip-$b.json" "$b"
+  bun qa/grip-distance.mjs examples/switchpost/dist "/tmp/grip-$b.json" "$b"
 done
 ```
 

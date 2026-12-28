@@ -1,6 +1,6 @@
 // Compare Rust `mauri call gameplay` (Chrome-backed) to tools/gameplay.mjs for
 // deterministic successful fixtures from qa/gameplay-tools.mjs.
-// Usage: node qa/mauri-gameplay.mjs <absolute-mauri-binary>
+// Usage: bun qa/mauri-gameplay.mjs <absolute-mauri-binary>
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {accessSync, constants, mkdtempSync, rmSync} from 'node:fs'
@@ -11,7 +11,7 @@ import {createMindBoard} from '../web/gameplay/mind.mjs'
 
 const binArg = process.argv[2]
 if (!binArg || !isAbsolute(binArg)) {
-  console.error('Usage: node qa/mauri-gameplay.mjs <absolute-mauri-binary>')
+  console.error('Usage: bun qa/mauri-gameplay.mjs <absolute-mauri-binary>')
   process.exit(2)
 }
 

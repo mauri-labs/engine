@@ -8,19 +8,19 @@ mkdir -p captures
 out=$(mktemp -d "$PWD/captures/qa-XXXXXX")
 rel=${out#"$PWD/"}
 echo "2D results in $out"
-node --test web/2d/*.test.mjs examples/*/*.test.mjs tools/{web-library,map2d,sprite-atlas,two,edit2d,content2d,project2d,rig2d,texture2d,rust2d}.test.mjs
-node qa/tap.mjs "$out/tap"
-node qa/board-flight.mjs
-node qa/sprite-parity.mjs
-node qa/frame.mjs
-node qa/stress-2d.mjs
-node qa/platformer.mjs
-node qa/author-2d.mjs
-node qa/project-2d.mjs
-node qa/types-2d.mjs
-node qa/material-2d.mjs
+bun test --isolate web/2d/*.test.mjs examples/*/*.test.mjs tools/{web-library,map2d,sprite-atlas,two,edit2d,content2d,project2d,rig2d,texture2d,rust2d}.test.mjs
+bun qa/tap.mjs "$out/tap"
+bun qa/board-flight.mjs
+bun qa/sprite-parity.mjs
+bun qa/frame.mjs
+bun qa/stress-2d.mjs
+bun qa/platformer.mjs
+bun qa/author-2d.mjs
+bun qa/project-2d.mjs
+bun qa/types-2d.mjs
+bun qa/material-2d.mjs
 "$MAURI_BIN" call game_2d . "{\"op\":\"build\",\"entry\":\"examples/lantern/main.mjs\",\"template\":\"examples/lantern/index.html\",\"out\":\"$rel/lantern\"}"
-node qa/lantern.mjs "$out/screens" "$out/lantern/index.html"
+bun qa/lantern.mjs "$out/screens" "$out/lantern/index.html"
 if [[ -f ../multiplayer-sdk/sdk/browser/match-v1.js ]]; then
   bun qa/co-op-2d.mjs
 else
@@ -29,41 +29,41 @@ fi
 for name in flight draughts platformer sparks; do
   "$MAURI_BIN" call game_2d . "{\"op\":\"build\",\"entry\":\"examples/$name/main.mjs\",\"out\":\"$rel/$name\"}"
 done
-node examples/breakwater/build.mjs "$out/breakwater"
+bun examples/breakwater/build.mjs "$out/breakwater"
 if [[ -n "${GAME_SDK_DIR:-}" ]]; then
-  node "$GAME_SDK_DIR/cli/standalone.mjs" "$out/breakwater/index.html" "$out/pack"
-  node "$GAME_SDK_DIR/cli/standalone.mjs" "$out/lantern/index.html" "$out/lantern-pack" lantern
-  node qa/lantern.mjs "$out/packaged-screens" "$out/lantern-pack/playgama/index.html"
-  node qa/breakwater.mjs "$out"
+  bun "$GAME_SDK_DIR/cli/standalone.mjs" "$out/breakwater/index.html" "$out/pack"
+  bun "$GAME_SDK_DIR/cli/standalone.mjs" "$out/lantern/index.html" "$out/lantern-pack" lantern
+  bun qa/lantern.mjs "$out/packaged-screens" "$out/lantern-pack/playgama/index.html"
+  bun qa/breakwater.mjs "$out"
   if [[ "$(uname -s)" == Darwin ]]; then
     bash "$GAME_SDK_DIR/tools/desktop.sh" "$out/breakwater/index.html" --check
     bash "$GAME_SDK_DIR/tools/desktop.sh" "$out/lantern/index.html" --check
   fi
 else
-  node qa/breakwater.mjs "$out" --standalone
+  bun qa/breakwater.mjs "$out" --standalone
 fi
 cargo test --locked -p mauri-2d -p mauri-grid2 -p island-demo --lib
 cargo build --locked --release --target wasm32-unknown-unknown --lib -p mauri-grid2
-node qa/fields.mjs
-node qa/trace-2d.mjs "$out/trace.json"
-node qa/command-profile.mjs
-node qa/scene-profile.mjs
+bun qa/fields.mjs
+bun qa/trace-2d.mjs "$out/trace.json"
+bun qa/command-profile.mjs
+bun qa/scene-profile.mjs
 cargo check --locked --target wasm32-unknown-unknown -p mauri-2d --features physics
 cargo test --locked -p mauri-2d --features native,physics
 for mode in js wasm; do
-  node examples/fields/build.mjs "target/fields-$mode" "$mode"
+  bun examples/fields/build.mjs "target/fields-$mode" "$mode"
   cp -R "target/fields-$mode" "$out/"
 done
-node qa/compute.mjs
-node qa/options-2d.mjs
+bun qa/compute.mjs
+bun qa/options-2d.mjs
 cargo tree --locked -p island-demo --target wasm32-unknown-unknown > "$out/cargo-web.txt"
 cargo build --locked --release --target wasm32-unknown-unknown --lib -p island-demo
 cargo build --locked -p island-demo --bin island-trace
 for backend in canvas webgl2 webgpu; do
-  node tools/rust2d.mjs target/wasm32-unknown-unknown/release/island_demo.wasm "target/rust-$backend" "$backend" examples/rust2d/host.json
+  bun tools/rust2d.mjs target/wasm32-unknown-unknown/release/island_demo.wasm "target/rust-$backend" "$backend" examples/rust2d/host.json
   cp -R "target/rust-$backend" "$out/"
 done
-node qa/rust2d.mjs
+bun qa/rust2d.mjs
 cargo tree --locked -p island-demo --features desktop > "$out/cargo-desktop.txt"
 cargo build --locked -p island-demo --features desktop --bin island-desktop
 target/debug/island-desktop --check

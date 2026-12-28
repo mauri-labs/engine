@@ -1,4 +1,4 @@
-// node qa/animation-blends.mjs VIEWER_BINDINGS_DIR ENGINE_VIEWER_BIN [REPORT.json]
+// bun qa/animation-blends.mjs VIEWER_BINDINGS_DIR ENGINE_VIEWER_BIN [REPORT.json]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";

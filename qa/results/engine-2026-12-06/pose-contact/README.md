@@ -21,11 +21,11 @@ Chrome на macOS. [WebGL2](webgl2.json) и [WebGPU](webgpu.json) дали од�
 Из корня движка соберите пример Switchpost и укажите каталог экспорта.
 
 ```sh
-node tools/cli.mjs build examples/switchpost
+bun tools/cli.mjs build examples/switchpost
 DIST=examples/switchpost/dist
-node qa/pose-contact.mjs "$DIST" /tmp/contact-gl.json webgl2
-node qa/pose-contact.mjs "$DIST" /tmp/contact-gpu.json webgpu
-node qa/contact-recovery.mjs "$DIST"
+bun qa/pose-contact.mjs "$DIST" /tmp/contact-gl.json webgl2
+bun qa/pose-contact.mjs "$DIST" /tmp/contact-gpu.json webgpu
+bun qa/contact-recovery.mjs "$DIST"
 ```
 
 Последняя проверка теряет и восстанавливает контекст WebGL2 через расширение браузера. В WebGPU она запрашивает пересоздание устройства через retryGraphics. Оба прогона подтвердили восстановление активного интервала и отсутствие устаревшего интервала после удаления и повторного добавления персонажа.

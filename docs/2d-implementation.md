@@ -24,9 +24,9 @@
 Стартовая проверка из корня Engine с установленными зависимостями тестов и Chrome.
 
 ```sh
-node --test web/2d/*.test.mjs tools/web-library.test.mjs
-node qa/sprite-parity.mjs
-node tools/web-library.mjs "$(mktemp -d)/board" 2d/commands 2d/canvas 2d/board
+bun test --isolate web/2d/*.test.mjs tools/web-library.test.mjs
+bun qa/sprite-parity.mjs
+bun tools/web-library.mjs "$(mktemp -d)/board" 2d/commands 2d/canvas 2d/board
 ```
 
 ## Общая архитектура

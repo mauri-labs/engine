@@ -4,7 +4,7 @@
 создания требует пустого каталога. Запускайте из корня Engine.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/daylight-game
+bun qa/fixtures/daylight/create.mjs /tmp/daylight-game
 mauri build /tmp/daylight-game
 mauri call game_route /tmp/daylight-game "{\"renderer\":\"webgl2\",\"steps\":$(cat /tmp/daylight-game/route.json)}"
 mauri call game_route /tmp/daylight-game "{\"renderer\":\"auto\",\"steps\":$(cat /tmp/daylight-game/route.json)}"
@@ -104,9 +104,9 @@ uniform, без копий сцены в CPU. Статичная карта пе
 чтобы обе стороны понимали reuse_lighting.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/daylight-map --lightmap
+bun qa/fixtures/daylight/create.mjs /tmp/daylight-map --lightmap
 mauri build /tmp/daylight-map
-node tools/lightmap-acceptance.mjs /tmp/daylight-map/dist /tmp/daylight-images
+bun tools/lightmap-acceptance.mjs /tmp/daylight-map/dist /tmp/daylight-images
 ```
 
 [Без карты](../qa/results/engine-2026-12-06/lightmap/webgpu-off.png) и
@@ -128,9 +128,9 @@ node tools/lightmap-acceptance.mjs /tmp/daylight-map/dist /tmp/daylight-images
 Для проверки пола и двух стен выполните следующие команды.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/daylight-room --lightmaps
+bun qa/fixtures/daylight/create.mjs /tmp/daylight-room --lightmaps
 mauri build /tmp/daylight-room
-node tools/lightmap-acceptance.mjs /tmp/daylight-room/dist /tmp/room-images --lightmaps
+bun tools/lightmap-acceptance.mjs /tmp/daylight-room/dist /tmp/room-images --lightmaps
 ```
 
 [Кадр без карт](../qa/results/engine-2026-12-06/room-lightmaps/webgpu-off.png)
@@ -166,9 +166,9 @@ receiver задаёт итоговый идентификатор сущност
 Вершина в этом рендере стала на 8 байт больше даже у моделей без атласа.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/daylight-uv --atlas
+bun qa/fixtures/daylight/create.mjs /tmp/daylight-uv --atlas
 mauri build /tmp/daylight-uv
-node tools/atlas-acceptance.mjs /tmp/daylight-uv/dist /tmp/uv-images
+bun tools/atlas-acceptance.mjs /tmp/daylight-uv/dist /tmp/uv-images
 ```
 
 На [кадре с картами](../qa/results/engine-2026-12-06/atlas/webgpu-on.png)
@@ -184,11 +184,11 @@ node tools/atlas-acceptance.mjs /tmp/daylight-uv/dist /tmp/uv-images
 размер карты объекта или 16, если карты ещё нет.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/daylight-relief --dense-atlas
+bun qa/fixtures/daylight/create.mjs /tmp/daylight-relief --dense-atlas
 mauri call scene_inspect /tmp/daylight-relief '{"atlas":{"receiver":"left","resolution":4}}'
 mauri call scene_inspect /tmp/daylight-relief '{"atlas":{"receiver":"left"}}'
 mauri build /tmp/daylight-relief
-node tools/atlas-acceptance.mjs /tmp/daylight-relief/dist /tmp/relief-images
+bun tools/atlas-acceptance.mjs /tmp/daylight-relief/dist /tmp/relief-images
 ```
 
 Остров объединяет грани по целому общему ребру с одинаковыми координатами
@@ -230,10 +230,10 @@ outside можно опустить. Без панорамы прежние sky 
 ярко выражено на панораме, проверьте вклад отдельного прямого источника.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/shared-hdr --shared-hdr --lightmaps --reflections
+bun qa/fixtures/daylight/create.mjs /tmp/shared-hdr --shared-hdr --lightmaps --reflections
 mauri build /tmp/shared-hdr
-node tools/lightmap-acceptance.mjs /tmp/shared-hdr/dist /tmp/shared-room --lightmaps
-node tools/reflection-acceptance.mjs /tmp/shared-hdr/dist /tmp/shared-metal
+bun tools/lightmap-acceptance.mjs /tmp/shared-hdr/dist /tmp/shared-room --lightmaps
+bun tools/reflection-acceptance.mjs /tmp/shared-hdr/dist /tmp/shared-metal
 ```
 
 [Комната](../qa/results/engine-2026-12-06/shared-hdr/webgpu-on.png),
@@ -267,9 +267,9 @@ HDR-панорамы и для каждой запекаемой зоны. В з
 размер буфера по UNIFORM_FLOATS и передавайте вес из zone_weight в blend_zone.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/side-light --shared-hdr --directional
+bun qa/fixtures/daylight/create.mjs /tmp/side-light --shared-hdr --directional
 mauri build /tmp/side-light
-node tools/directional-acceptance.mjs /tmp/side-light/dist /tmp/side-images
+bun tools/directional-acceptance.mjs /tmp/side-light/dist /tmp/side-images
 ```
 
 Проверка изолирует рассеянное освещение на серой сфере без прямого солнца.
@@ -289,9 +289,9 @@ node tools/directional-acceptance.mjs /tmp/side-light/dist /tmp/side-images
 и [локальную пробу у окна](../qa/results/engine-2026-12-06/portrait/webgpu-window.png).
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/face --shared-hdr --directional --window-probe
+bun qa/fixtures/daylight/create.mjs /tmp/face --shared-hdr --directional --window-probe
 mauri build /tmp/face
-node tools/portrait-check.mjs /tmp/face/dist /tmp/portrait-report
+bun tools/portrait-check.mjs /tmp/face/dist /tmp/portrait-report
 python3 -m http.server 8080 --bind 127.0.0.1 --directory /tmp/portrait-report/site
 ```
 
@@ -345,9 +345,9 @@ RGBE без дополнительных поправок из метаданн�
 текстуры, что и отражение без панорамы.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/daylight-hdr --hdr
+bun qa/fixtures/daylight/create.mjs /tmp/daylight-hdr --hdr
 mauri build /tmp/daylight-hdr
-node tools/reflection-acceptance.mjs /tmp/daylight-hdr/dist /tmp/hdr-images
+bun tools/reflection-acceptance.mjs /tmp/daylight-hdr/dist /tmp/hdr-images
 ```
 
 [Два материала](../qa/results/engine-2026-12-06/hdr/webgpu-on.png) и
@@ -395,7 +395,7 @@ node tools/reflection-acceptance.mjs /tmp/daylight-hdr/dist /tmp/hdr-images
 отдельной поправки параллакса. Порядок карт не влияет на результат.
 
 Для проверки создайте пример ниже с флагом `--reflection-pair`.
-После сборки запустите `node tools/reflection-blend.mjs /tmp/daylight-metal/dist`
+После сборки запустите `bun tools/reflection-blend.mjs /tmp/daylight-metal/dist`
 и передайте `pair` последним аргументом reflection-acceptance.mjs.
 Карты 32 и 16 вместе занимают 40 944 байта. Счётчики reflectionCount
 и reflectionBytes показывают число активных карт и объём текстур.
@@ -406,9 +406,9 @@ engine.setReflections(false). При размере 32 все уровни за�
 данных без накладных расходов драйвера и копии в описании сцены.
 
 ```sh
-node qa/fixtures/daylight/create.mjs /tmp/daylight-metal --reflections
+bun qa/fixtures/daylight/create.mjs /tmp/daylight-metal --reflections
 mauri build /tmp/daylight-metal
-node tools/reflection-acceptance.mjs /tmp/daylight-metal/dist /tmp/metal-images
+bun tools/reflection-acceptance.mjs /tmp/daylight-metal/dist /tmp/metal-images
 ```
 
 [Без отражений](../qa/results/engine-2026-12-06/reflection/webgpu-off.png),

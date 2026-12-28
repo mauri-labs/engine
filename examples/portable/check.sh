@@ -26,14 +26,14 @@ build() {
   cargo test --offline --locked --manifest-path games/portable/Cargo.toml "$@"
   cargo build --offline --locked --manifest-path games/portable/Cargo.toml "$@"
 }
-node --input-type=module <<'JS'
+bun - <<'JS'
 import {generateKeyPairSync} from 'node:crypto'
 import {writeFileSync} from 'node:fs'
 const {privateKey,publicKey}=generateKeyPairSync('ed25519')
 writeFileSync('key.pem',privateKey.export({type:'pkcs8',format:'pem'}))
 writeFileSync('public.pem',publicKey.export({type:'spki',format:'pem'}))
 JS
-pack() { node engine/tools/content-pack.mjs "$@"; }
+pack() { bun engine/tools/content-pack.mjs "$@"; }
 build
 for version in 1 2; do
   echo "$version.0" >data/speed.txt

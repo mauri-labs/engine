@@ -2,8 +2,8 @@
  * Local Chromium validation of existing GLB material fixtures through the
  * generated WASM Viewer (shared renderer) via WebGPU or WebGL2.
  *
- * Usage: node qa/material-channels.mjs [--require-both] CLIENT_DIR
- * Tests:  node --test qa/material-channels.mjs
+ * Usage: bun qa/material-channels.mjs [--require-both] CLIENT_DIR
+ * Tests:  bun test --isolate qa/material-channels.mjs
  *
  * Serves CLIENT_DIR as /pkg through qa/http.mjs. Uses installed Chrome and
  * Playwright from tools. Loopback only — no fixture downloads. Emits JSON.
@@ -368,7 +368,7 @@ export function parseCliArgs(argv) {
 
 export async function assertGeneratedClient(clientDir) {
   if (!clientDir || typeof clientDir !== 'string') {
-    throw new Error('Usage: node qa/material-channels.mjs CLIENT_DIR')
+    throw new Error('Usage: bun qa/material-channels.mjs CLIENT_DIR')
   }
   const root = resolve(clientDir)
   for (const name of ['game_viewer.js', 'game_viewer_bg.wasm']) {
@@ -617,7 +617,7 @@ async function main(argv = process.argv) {
   const { requireBoth, clientDir } = parseCliArgs(argv)
   if (!clientDir) {
     throw new Error(
-      'Usage: node qa/material-channels.mjs [--require-both] CLIENT_DIR',
+      'Usage: bun qa/material-channels.mjs [--require-both] CLIENT_DIR',
     )
   }
   const raw = await runMaterialChannels(clientDir)

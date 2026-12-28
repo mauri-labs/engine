@@ -1,5 +1,5 @@
 // Chrome smoke for tools/mauri preview: new + persistent serve across js/ts × canvas/webgl2/webgpu.
-// Usage: node qa/mauri-preview.mjs <absolute-mauri-binary>
+// Usage: bun qa/mauri-preview.mjs <absolute-mauri-binary>
 // Copies the binary into OS temp (outside the repo) and spawns with PATH cleared.
 import assert from 'node:assert/strict'
 import {spawn, spawnSync} from 'node:child_process'
@@ -11,7 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 
 const binArg = process.argv[2]
 if (!binArg || !isAbsolute(binArg)) {
-  console.error('Usage: node qa/mauri-preview.mjs <absolute-mauri-binary>')
+  console.error('Usage: bun qa/mauri-preview.mjs <absolute-mauri-binary>')
   process.exit(2)
 }
 

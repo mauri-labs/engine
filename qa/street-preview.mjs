@@ -1,7 +1,7 @@
 /**
  * Pack street_mesh example JSON into street.glb + street-frame.json for engine-viewer capture.
- * Usage: node qa/street-preview.mjs INPUT_JSON OUTPUT_DIR
- * Tests:  node --test qa/street-preview.mjs
+ * Usage: bun qa/street-preview.mjs INPUT_JSON OUTPUT_DIR
+ * Tests:  bun test --isolate qa/street-preview.mjs
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -226,7 +226,7 @@ if (invokedDirectly && !underTest) {
   const input = process.argv[2];
   const output = process.argv[3];
   if (!input || !output) {
-    console.error("Usage: node qa/street-preview.mjs INPUT_JSON OUTPUT_DIR");
+    console.error("Usage: bun qa/street-preview.mjs INPUT_JSON OUTPUT_DIR");
     process.exitCode = 1;
   } else {
     writeStreetPreview(input, output)

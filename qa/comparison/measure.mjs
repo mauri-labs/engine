@@ -1,4 +1,4 @@
-// node qa/comparison/measure.mjs results.json sdk=/path/to/site godot=/path/to/site
+// bun qa/comparison/measure.mjs results.json sdk=/path/to/site godot=/path/to/site
 import { createRequire } from 'node:module';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';

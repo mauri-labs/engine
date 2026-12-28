@@ -1,5 +1,5 @@
 // Node QA: interleaved prediction/reconcile + Rapier ball/floor under loss & reorder.
-// Usage: node qa/prediction-2d.mjs report.json
+// Usage: bun qa/prediction-2d.mjs report.json
 import assert from 'node:assert/strict'
 import {mkdir, readFile, writeFile} from 'node:fs/promises'
 import {dirname, resolve} from 'node:path'

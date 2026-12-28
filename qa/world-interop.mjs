@@ -1,5 +1,5 @@
 // JS ↔ Rust SQLite world snapshot+receipt interop.
-// Usage: node qa/world-interop.mjs <seed|confirm> <db-path>
+// Usage: bun qa/world-interop.mjs <seed|confirm> <db-path>
 // Driven by crates/persistence/tests/world_interop.rs (tempdir DB owned by Rust).
 
 import assert from 'node:assert/strict'
@@ -76,7 +76,7 @@ if (invoked) {
   const phase = process.argv[2]
   const dbPath = process.argv[3]
   if ((phase !== 'seed' && phase !== 'confirm') || typeof dbPath !== 'string' || dbPath === '') {
-    console.error('Usage: node qa/world-interop.mjs <seed|confirm> <db-path>')
+    console.error('Usage: bun qa/world-interop.mjs <seed|confirm> <db-path>')
     process.exit(2)
   }
   if (phase === 'seed') {

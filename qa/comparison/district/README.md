@@ -7,8 +7,8 @@
 ```sh
 sh godot.sh "$GODOT" "$TEMPLATE" "$TMP/g"
 sh unity.sh "$UNITY" "$TMP/u"
-node run.mjs "$SDK" "$PC" "$OUT" "$TMP/g/dist" "$TMP/u/dist"
-node summarize.mjs "$OUT/runs.json"
+bun run.mjs "$SDK" "$PC" "$OUT" "$TMP/g/dist" "$TMP/u/dist"
+bun summarize.mjs "$OUT/runs.json"
 ```
 
 Последние два аргумента необязательны. ONLY=godot ограничивает набор, REPEATS задаёт число пар. Каждая пара открывает новый контекст и затем вторую вкладку в нём после закрытия первой. Порядок движков циклически меняется. Сервер локальный, gzip 6. Кэш ОС, процессы браузера и компиляция шейдеров между запусками не сбрасываются.
@@ -41,9 +41,9 @@ node summarize.mjs "$OUT/runs.json"
 
 ```sh
 for disk in 0 1; do
-  ONLY=godot DISK_CACHE=$disk REPEATS=3 node run.mjs "$SDK" "$PC" "$OUT/$disk" "$TMP/g/dist"
+  ONLY=godot DISK_CACHE=$disk REPEATS=3 bun run.mjs "$SDK" "$PC" "$OUT/$disk" "$TMP/g/dist"
 done
-node cache-report.mjs ../../results/engine-2026-12-06/district/godot/runs.json "$OUT/0/runs.json" "$OUT/1/runs.json"
+bun cache-report.mjs ../../results/engine-2026-12-06/district/godot/runs.json "$OUT/0/runs.json" "$OUT/1/runs.json"
 ```
 
 Проверка сверяет версию Chrome, хеши сцены и файлов Godot, полноту маршрута и соответствие HTTP-ответа размеру сжатого WASM в браузере. При другой сборке или версии Chrome передайте первым аргументом исходный отчёт своего эксперимента.
@@ -56,9 +56,9 @@ node cache-report.mjs ../../results/engine-2026-12-06/district/godot/runs.json "
 
 ```sh
 DOOR=1 sh godot.sh "$GODOT" "$TEMPLATE" "$TMP/door"
-DOOR=1 DISK_CACHE=1 REPEATS=3 node run.mjs "$SDK" "$PC" "$OUT" "$TMP/door/dist"
-node door-report.mjs "$OUT"
-node summarize.mjs "$OUT/runs.json"
+DOOR=1 DISK_CACHE=1 REPEATS=3 bun run.mjs "$SDK" "$PC" "$OUT" "$TMP/door/dist"
+bun door-report.mjs "$OUT"
+bun summarize.mjs "$OUT/runs.json"
 ```
 
 Здесь проверяется реакция на расстояние и анимация жёсткого узла. Столкновения, скелетная анимация, ввод персонажа и потоковая выгрузка требуют отдельных испытаний. Unity пока поддерживает только исходный маршрут. Для сопоставления используйте одну серию, поскольку версия веб-сборки и режим кэша влияют на результат.

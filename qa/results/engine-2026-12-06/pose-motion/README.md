@@ -19,9 +19,9 @@ Surveyor машет рукой. Стенд подаёт 60 временных о
 Для повторения запустите из корня Engine
 
 ```sh
-node qa/pose-motion.mjs "$DIST" gl.json webgl2
-node qa/pose-motion.mjs "$DIST" gpu.json webgpu
-DG_SMOOTH_POSES=1 node qa/crowd-bench.mjs "$DIST" "$OUT" webgl2 120 100
+bun qa/pose-motion.mjs "$DIST" gl.json webgl2
+bun qa/pose-motion.mjs "$DIST" gpu.json webgpu
+DG_SMOOTH_POSES=1 bun qa/crowd-bench.mjs "$DIST" "$OUT" webgl2 120 100
 ```
 
 ## Сто персонажей

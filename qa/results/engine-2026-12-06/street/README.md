@@ -30,5 +30,5 @@ d=qa/results/engine-2026-12-06/street
 out=$(mktemp -d)
 cp "$d"/*.png "$out/"
 for f in "$d"/*.json.gz; do gzip -dc "$f" > "$out/$(basename "$f" .gz)"; done
-node qa/street-pairs.mjs "$out"
+bun qa/street-pairs.mjs "$out"
 ```

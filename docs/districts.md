@@ -115,7 +115,7 @@
 Во время подготовки моделей симуляция приостановлена. Старая физика остаётся
 доступной до показа первого кадра новой сцены.
 
-Для проверки выполните `node tools/stairwell-e2e.mjs --district-test`.
+Для проверки выполните `bun tools/stairwell-e2e.mjs --district-test`.
 Стенд задерживает запросы через обёртку fetch в Chrome, проверяет опору Rapier,
 поздний ответ и 60 обходов двух сцен. По умолчанию трасса выключена. Для сравнения добавьте `--trace`. В expected сначала записан район jump,
 затем flight. bytes учитывает известные буферы моделей и текстуры материалов,
@@ -138,8 +138,8 @@ Chrome после принудительной сборки мусора. Эти
 Для длинного сравнения из корня SDK выполните обе команды.
 
 ```sh
-node tools/stairwell-e2e.mjs --district-test --heap
-node tools/stairwell-e2e.mjs --district-test --heap --cache
+bun tools/stairwell-e2e.mjs --district-test --heap
+bun tools/stairwell-e2e.mjs --district-test --heap --cache
 ```
 
 Каждая команда запускает 240 обходов на каждом доступном выбранном рендере
@@ -175,8 +175,8 @@ changes содержит 20 крупнейших изменений собств
 Повторение в Chrome с поддержкой обоих рендеров
 
 ```sh
-node tools/stairwell-e2e.mjs --district-project /tmp/stairs-recovery
-node tools/context-loss-e2e.mjs /tmp/stairs-recovery
+bun tools/stairwell-e2e.mjs --district-project /tmp/stairs-recovery
+bun tools/context-loss-e2e.mjs /tmp/stairs-recovery
 ```
 
 Стенд использует WEBGL_lose_context и GPUDevice.destroy(). Он сравнивает PNG
@@ -208,7 +208,7 @@ node tools/context-loss-e2e.mjs /tmp/stairs-recovery
 Доверие к самому сайту и актуальному манифесту по-прежнему зависит от хостинга.
 
 Для проверки соберите проект из qa/fixtures/daylight и выполните
-`node tools/district-checkpoint.mjs ПУТЬ_К_ПРОЕКТУ`. Тест меняет временную копию.
+`bun tools/district-checkpoint.mjs ПУТЬ_К_ПРОЕКТУ`. Тест меняет временную копию.
 
 ## Общая физика соседних районов
 
@@ -249,7 +249,7 @@ standOn закрепляет один район. Пока персонаж ка
 устанавливается один раз. Для дополнительных required-файлов используйте
 общие обработчики districtStream. Визуальные ресурсы загружайте отдельно.
 
-`node tools/stairwell-e2e.mjs --support-test` собирает 64 участка и проходит
+`bun tools/stairwell-e2e.mjs --support-test` собирает 64 участка и проходит
 их в обе стороны в одном Wasm Game. Стенд проверяет опору каждый такт, задержку
 и отмену, общий файл, число тел и сброс мира. Это проверка физики без отрисовки
 всего района. Отдельный тест Rust проверяет столкновение камеры с загруженной стеной.
@@ -298,8 +298,8 @@ detail, в том числе результат planDistricts. Отдельно 
 ### Длинный маршрут
 
 ```sh
-node tools/stairwell-e2e.mjs --stream-project /tmp/stream-world
-node tools/stream-world-e2e.mjs /tmp/stream-world
+bun tools/stairwell-e2e.mjs --stream-project /tmp/stream-world
+bun tools/stream-world-e2e.mjs /tmp/stream-world
 ```
 
 [Замеры Chrome](../qa/results/engine-2026-12-06/stream-world.json) охватывают
@@ -347,11 +347,11 @@ node tools/stream-world-e2e.mjs /tmp/stream-world
 поэтому эти результаты не измеряют задержку при непрерывном беге.
 
 ```sh
-node tools/stairwell-e2e.mjs --city-project /tmp/sdk-city
-node tools/stream-world-e2e.mjs /tmp/sdk-city --city
-DISTRICT_CACHE_BYTES=524288 node tools/stream-world-e2e.mjs /tmp/sdk-city --city
-DISTRICT_CACHE_BYTES=524288 DISTRICT_BASE_BYTES=98304 node tools/stream-world-e2e.mjs /tmp/sdk-city --city
-DISTRICT_CACHE_BYTES=5242880 node tools/stream-world-e2e.mjs /tmp/sdk-city --city
+bun tools/stairwell-e2e.mjs --city-project /tmp/sdk-city
+bun tools/stream-world-e2e.mjs /tmp/sdk-city --city
+DISTRICT_CACHE_BYTES=524288 bun tools/stream-world-e2e.mjs /tmp/sdk-city --city
+DISTRICT_CACHE_BYTES=524288 DISTRICT_BASE_BYTES=98304 bun tools/stream-world-e2e.mjs /tmp/sdk-city --city
+DISTRICT_CACHE_BYTES=5242880 bun tools/stream-world-e2e.mjs /tmp/sdk-city --city
 ```
 
 ### Движение при задержке соседнего участка
@@ -387,9 +387,9 @@ step.delta в контроллер либо умножьте запрошенн�
 ### Проверка в движении
 
 ```sh
-node tools/stairwell-e2e.mjs --city-project /tmp/sdk-motion
-node tools/city-motion-e2e.mjs /tmp/sdk-motion 0
-node tools/city-motion-e2e.mjs /tmp/sdk-motion 1
+bun tools/stairwell-e2e.mjs --city-project /tmp/sdk-motion
+bun tools/city-motion-e2e.mjs /tmp/sdk-motion 0
+bun tools/city-motion-e2e.mjs /tmp/sdk-motion 1
 ```
 
 Последний аргумент задаёт горизонт прогноза в секундах. По умолчанию стенд

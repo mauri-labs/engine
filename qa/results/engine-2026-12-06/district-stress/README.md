@@ -25,10 +25,10 @@
 
 ```sh
 root=$(mktemp -d)
-ENGINE_VIEWER_PROFILE=release node tools/stairwell-e2e.mjs --city-project "$root"
+ENGINE_VIEWER_PROFILE=release bun tools/stairwell-e2e.mjs --city-project "$root"
 for b in webgl2 webgpu; do
-  node qa/district-turns-run.mjs "$root/dist" "$root/turn-$b.json" "$b" 1000
-  node tools/dense-groups.mjs "$root/dist" "$root/dense-groups-$b.json" "$b"
+  bun qa/district-turns-run.mjs "$root/dist" "$root/turn-$b.json" "$b" 1000
+  bun tools/dense-groups.mjs "$root/dist" "$root/dense-groups-$b.json" "$b"
 done
-node qa/check-district-stress.mjs "$root"
+bun qa/check-district-stress.mjs "$root"
 ```

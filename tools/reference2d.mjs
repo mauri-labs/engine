@@ -135,7 +135,7 @@ export async function reference2d(root,section='2d'){
 async function main(argv){
   const root=argv[0]
   if(!root||argv.length>2)
-    throw Error('Usage: node tools/reference2d.mjs <generated-dir> [2d or gameplay]')
+    throw Error('Usage: bun tools/reference2d.mjs <generated-dir> [2d or gameplay]')
   process.stdout.write(await reference2d(root,argv[1]))
 }
 

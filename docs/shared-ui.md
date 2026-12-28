@@ -29,7 +29,7 @@
 </section>
 ```
 
-В [примере](../examples/web-widgets/index.html) есть вкладки, кнопки, переключатели, ползунки, выбор из списка и таблица результатов. Страницу можно открыть локально без сборки и JavaScript. Игра сама подключает действия и сохранение значений. Для проверки в Chrome установите зависимости `tools` и выполните `node qa/web-widgets.mjs` в корне Engine. [Тест](../qa/web-widgets.mjs) проверяет клавиатуру, сброс формы и ширину столбцов при 320–1100 пикселях.
+В [примере](../examples/web-widgets/index.html) есть вкладки, кнопки, переключатели, ползунки, выбор из списка и таблица результатов. Страницу можно открыть локально без сборки и JavaScript. Игра сама подключает действия и сохранение значений. Для проверки в Chrome установите зависимости `tools` и выполните `bun qa/web-widgets.mjs` в корне Engine. [Тест](../qa/web-widgets.mjs) проверяет клавиатуру, сброс формы и ширину столбцов при 320–1100 пикселях.
 
 Для экранов на Rust доступны [однострочные подписи с многоточием](../crates/ui/src/text.rs) и [независимое разрешение UI](rust-app.md#разрешение-сцены-и-интерфейса).
 
@@ -62,7 +62,7 @@
 ```sh
 cargo test --locked -p engine-ui
 mauri call ui_snapshot examples/relay '{"state":{"hud":{"title":"Западная пристань","status":"playing","message":"Зажгите фонарь у воды","values":{"level":1,"count":2,"total":4}},"player":{"paused":false}},"width":390,"height":844}'
-node --test qa/ui-snapshot.test.mjs
+bun test --isolate qa/ui-snapshot.test.mjs
 ```
 
 `mauri call ui_snapshot` и MCP `ui_snapshot` (`mauri mcp examples/relay`) принимают объект `state` и необязательные `width`, `height` от 1 до 4096. По умолчанию 1280 × 720. Ответ — PNG авторских панелей (base64) без запуска игры. [Тест](../qa/ui-snapshot.test.mjs) импортирует `nativeBinary` из `tools/fixtures/mauri.mjs` и сравнивает `call` с MCP на одном адаптере. Между разными GPU сравнивать геометрию, читаемость и команды с допуском на сглаживание.

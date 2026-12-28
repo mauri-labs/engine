@@ -1,4 +1,4 @@
-// First run node tools/stairwell-e2e.mjs --flight GAME.
+// First run bun tools/stairwell-e2e.mjs --flight GAME.
 import assert from 'node:assert/strict'
 import {mkdir,writeFile,copyFile} from 'node:fs/promises'
 import {join,resolve} from 'node:path'

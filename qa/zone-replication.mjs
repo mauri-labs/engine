@@ -1,5 +1,5 @@
 // Standalone QA: zone_trip capture → Protobuf View rows → createSceneReplica.
-// Usage: node qa/zone-replication.mjs CAPTURE_JSON
+// Usage: bun qa/zone-replication.mjs CAPTURE_JSON
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, mkdtemp, writeFile, rm } from "node:fs/promises";
@@ -343,7 +343,7 @@ if (underTest) {
 if (invokedDirectly && !underTest) {
   const capturePath = process.argv[2];
   if (!capturePath) {
-    console.error("Usage: node qa/zone-replication.mjs CAPTURE_JSON");
+    console.error("Usage: bun qa/zone-replication.mjs CAPTURE_JSON");
     process.exitCode = 1;
   } else {
     checkZoneReplicationCapture(capturePath)

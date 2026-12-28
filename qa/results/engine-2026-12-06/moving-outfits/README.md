@@ -13,6 +13,6 @@ Chrome на macOS, WebGL2 и WebGPU, по 100 кадров 480 × 320. Два Su
 Воспроизведение из корня Engine
 
 ```sh
-node web/build.mjs /tmp/outfit-viewer
-node qa/moving-outfits.mjs /tmp/outfit-viewer /tmp/outfit-results
+bun web/build.mjs /tmp/outfit-viewer
+bun qa/moving-outfits.mjs /tmp/outfit-viewer /tmp/outfit-results
 ```

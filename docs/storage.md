@@ -90,16 +90,16 @@ const simulation = createDistrictStore({store, world: 'harbor'})
 
 - [Миграция и откат](../crates/persistence/tests/district_slots.rs) на памяти, файлах и SQLite. Из корня Engine выполните `cargo test --locked -p engine-persistence --features sqlite`, затем ту же команду без feature.
 - [Адаптер PostgreSQL](../adapters/postgres/src/lib.rs) проверяется отдельно. В изолированном кластере задайте `MAURI_TEST_PG` и выполните `cargo test --manifest-path adapters/postgres/Cargo.toml --locked -- --include-ignored`. Интеграционный тест использует временную таблицу.
-- [Три браузерных хранилища](../qa/slot-backends.mjs) проверяет `node qa/slot-backends.mjs`. Для проверки [настоящего плеера](../qa/slot-player.mjs) соберите `MAURI_INDEXEDDB=1 mauri build examples/relay`, затем запустите `node qa/slot-player.mjs examples/relay/dist`. Проверяются перезагрузка страницы, устаревший запрос, завершение игры при чтении и отказ записи. Эти команды относятся к стенду SDK.
-- [Конкуренция и аварийное завершение](../tools/file-transaction.test.mjs) проверяются через `node --test tools/file-transaction.test.mjs tools/transaction-import.test.mjs qa/tool-hosts.mjs` с собранным mauri.
+- [Три браузерных хранилища](../qa/slot-backends.mjs) проверяет `bun qa/slot-backends.mjs`. Для проверки [настоящего плеера](../qa/slot-player.mjs) соберите `MAURI_INDEXEDDB=1 mauri build examples/relay`, затем запустите `bun qa/slot-player.mjs examples/relay/dist`. Проверяются перезагрузка страницы, устаревший запрос, завершение игры при чтении и отказ записи. Эти команды относятся к стенду SDK.
+- [Конкуренция и аварийное завершение](../tools/file-transaction.test.mjs) проверяются через `bun test --isolate tools/file-transaction.test.mjs tools/transaction-import.test.mjs qa/tool-hosts.mjs` с собранным mauri.
 
 
 ### Проверки районов
 
 ```sh
 cargo test --locked -p engine-persistence --features sqlite --test world_interop -- --include-ignored
-node qa/district-adapters.mjs
-node qa/district-store.mjs
+bun qa/district-adapters.mjs
+bun qa/district-store.mjs
 bun qa/district-store.mjs
 ```
 
