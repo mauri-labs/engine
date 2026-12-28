@@ -857,6 +857,77 @@ impl Installed {
     }
 }
 
+/// Load a file or `path#offset:size` from a signature-verified immutable selection.
+/// Fetches only missing or corrupt blocks that intersect the requested range.
+/// The bundled descriptor is the authority; install pointers are not consulted.
+pub(super) fn load_on_demand(
+    root: &Path,
+    selection: &super::catalog::Selection,
+    relative: &str,
+    mut fetch: impl FnMut(&str, usize) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let (path, range) = parse_load_key(relative)?;
+    let file = selection
+        .files
+        .get(path)
+        .ok_or_else(|| fail(format!("Unknown key {path}")))?;
+    let begin = range.map(|item| item.0).unwrap_or(0);
+    let size = range.map(|item| item.1).unwrap_or(file.bytes);
+    let end = begin
+        .checked_add(size)
+        .ok_or_else(|| fail("Invalid range"))?;
+    if range.is_some() && size == 0 {
+        return Err(fail("Invalid range"));
+    }
+    if end > file.bytes {
+        return Err(fail("Invalid range"));
+    }
+    let root = ensure_root(root)?;
+    let mut output = vec![0u8; end - begin];
+    let mut cursor = 0usize;
+    for Block { bytes, sha256 } in &file.blocks {
+        if cursor >= end {
+            break;
+        }
+        let next = cursor
+            .checked_add(*bytes)
+            .ok_or_else(|| fail("Invalid chunks"))?;
+        if next > begin {
+            if !hash_ok(sha256) || *bytes > CHUNK_BYTES {
+                return Err(fail("Invalid chunks"));
+            }
+            let cached_path = block_path(&root, sha256)?;
+            reject_symlink(&cached_path)?;
+            let data = match cached_block(&root, sha256, *bytes)? {
+                Some(data) => data,
+                None => {
+                    let fetched = fetch(sha256, *bytes)?;
+                    if fetched.len() != *bytes {
+                        return Err(fail("Block size mismatch"));
+                    }
+                    if digest(&fetched) != *sha256 {
+                        return Err(fail("Block hash mismatch"));
+                    }
+                    put_block(&root, sha256, &fetched)?;
+                    read_block(&root, sha256, *bytes)?
+                }
+            };
+            let left = cursor.max(begin);
+            let right = next.min(end);
+            output[left - begin..right - begin]
+                .copy_from_slice(&data[left - cursor..right - cursor]);
+        }
+        cursor = next;
+    }
+    if cursor < end {
+        return Err(fail("Invalid chunks"));
+    }
+    if range.is_none() && file.blocks.len() > 1 && digest(&output) != file.sha256 {
+        return Err(fail("Block hash mismatch"));
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1610,5 +1681,267 @@ mod tests {
         assert!(extended.load("scenes/extra.json").is_err());
         assert!(extended.confirm().is_err());
         assert!(first.rollback().is_err());
+    }
+
+    fn selection_from(files: &[(&str, &[u8])]) -> Selection {
+        let mut map = BTreeMap::new();
+        for (path, data) in files {
+            let mut blocks = Vec::new();
+            if data.len() > CHUNK_BYTES {
+                for chunk in data.chunks(CHUNK_BYTES) {
+                    blocks.push(Block {
+                        bytes: chunk.len(),
+                        sha256: digest(chunk),
+                    });
+                }
+            } else {
+                blocks.push(Block {
+                    bytes: data.len(),
+                    sha256: digest(data),
+                });
+            }
+            map.insert(
+                (*path).to_string(),
+                File {
+                    bytes: data.len(),
+                    sha256: digest(data),
+                    blocks,
+                },
+            );
+        }
+        Selection {
+            id: "demo".into(),
+            version: "1.0.0".into(),
+            files: map,
+        }
+    }
+
+    #[test]
+    fn on_demand_loads_ranges_from_intersecting_blocks() {
+        let root = TempRoot::new();
+        let mut payload = vec![9u8; CHUNK_BYTES + 8];
+        payload[CHUNK_BYTES..].copy_from_slice(b"tailtail");
+        let selection = selection_from(&[("scenes/main.bin", &payload)]);
+        let blobs = blobs_for(&[("scenes/main.bin", &payload)]);
+        let mut reads = Vec::new();
+        let tail = load_on_demand(
+            &root.0,
+            &selection,
+            &format!("scenes/main.bin#{CHUNK_BYTES}:8"),
+            |hash, bytes| {
+                reads.push(hash.to_string());
+                let data = blobs
+                    .get(hash)
+                    .cloned()
+                    .ok_or_else(|| format!("missing {hash}"))?;
+                assert_eq!(data.len(), bytes);
+                Ok(data)
+            },
+        )
+        .unwrap();
+        assert_eq!(tail, b"tailtail");
+        assert_eq!(reads, vec![digest(&payload[CHUNK_BYTES..])]);
+        assert!(load_on_demand(
+            &root.0,
+            &selection,
+            "scenes/main.bin#01:2",
+            |_, _| Err("unused".into())
+        )
+        .is_err());
+        assert!(load_on_demand(
+            &root.0,
+            &selection,
+            &format!("scenes/main.bin#0:{}", payload.len() + 1),
+            |_, _| Err("unused".into()),
+        )
+        .is_err());
+        assert!(load_on_demand(
+            &root.0,
+            &selection,
+            "../scenes/main.bin",
+            |_, _| Err("unused".into())
+        )
+        .is_err());
+        assert!(!root.0.join(PACKAGES_DIR).exists());
+    }
+
+    #[test]
+    fn on_demand_reuses_cached_blocks() {
+        let root = TempRoot::new();
+        let payload = b"cached-on-demand";
+        let selection = selection_from(&[("scenes/main.json", payload)]);
+        let blobs = blobs_for(&[("scenes/main.json", payload)]);
+        let mut reads = 0usize;
+        let first = load_on_demand(
+            &root.0,
+            &selection,
+            "scenes/main.json",
+            |hash, bytes| {
+                reads += 1;
+                let data = blobs
+                    .get(hash)
+                    .cloned()
+                    .ok_or_else(|| format!("missing {hash}"))?;
+                assert_eq!(data.len(), bytes);
+                Ok(data)
+            },
+        )
+        .unwrap();
+        assert_eq!(first, payload);
+        assert_eq!(reads, 1);
+        let second = load_on_demand(
+            &root.0,
+            &selection,
+            "scenes/main.json#7:2",
+            |_, _| {
+                reads += 1;
+                Err("cached".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(second, b"on");
+        assert_eq!(reads, 1);
+        assert_eq!(
+            cached_block(&root.0, &digest(payload), payload.len())
+                .unwrap()
+                .as_deref(),
+            Some(payload.as_slice())
+        );
+    }
+
+    #[test]
+    fn on_demand_rejects_invalid_fetched_bytes() {
+        let root = TempRoot::new();
+        let payload = b"valid-bytes";
+        let selection = selection_from(&[("scenes/main.json", payload)]);
+        let hash = digest(payload);
+        assert!(load_on_demand(
+            &root.0,
+            &selection,
+            "scenes/main.json",
+            |_, _| Ok(b"short".to_vec())
+        )
+        .unwrap_err()
+        .contains("size"));
+        assert!(cached_block(&root.0, &hash, payload.len())
+            .unwrap()
+            .is_none());
+        assert!(load_on_demand(
+            &root.0,
+            &selection,
+            "scenes/main.json",
+            |_, _| Ok(b"tampered!!!".to_vec())
+        )
+        .unwrap_err()
+        .contains("hash"));
+        assert!(cached_block(&root.0, &hash, payload.len())
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            load_on_demand(
+                &root.0,
+                &selection,
+                "scenes/main.json",
+                |_, _| Ok(payload.to_vec())
+            )
+            .unwrap(),
+            payload
+        );
+    }
+
+    #[test]
+    fn on_demand_missing_file_fails() {
+        let root = TempRoot::new();
+        let payload = b"present";
+        let selection = selection_from(&[("scenes/main.json", payload)]);
+        let mut reads = 0usize;
+        let err = load_on_demand(
+            &root.0,
+            &selection,
+            "scenes/missing.json",
+            |_, _| {
+                reads += 1;
+                Ok(payload.to_vec())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("Unknown key"));
+        assert_eq!(reads, 0);
+        let missing_source = load_on_demand(
+            &root.0,
+            &selection,
+            "scenes/main.json",
+            |_, _| Err("missing block".into()),
+        )
+        .unwrap_err();
+        assert!(missing_source.contains("missing block"));
+    }
+
+    #[test]
+    fn on_demand_repairs_corrupt_cached_block() {
+        let root = TempRoot::new();
+        let payload = b"repair-me";
+        let selection = selection_from(&[("scenes/main.json", payload)]);
+        let blobs = blobs_for(&[("scenes/main.json", payload)]);
+        let mut reads = 0usize;
+        assert_eq!(
+            load_on_demand(
+                &root.0,
+                &selection,
+                "scenes/main.json",
+                |hash, bytes| {
+                    reads += 1;
+                    let data = blobs
+                        .get(hash)
+                        .cloned()
+                        .ok_or_else(|| format!("missing {hash}"))?;
+                    assert_eq!(data.len(), bytes);
+                    Ok(data)
+                },
+            )
+            .unwrap(),
+            payload
+        );
+        assert_eq!(reads, 1);
+        let hash = digest(payload);
+        fs::write(
+            root.0.join(BLOCKS_DIR).join(&hash),
+            vec![0u8; payload.len()],
+        )
+        .unwrap();
+        assert!(cached_block(&root.0, &hash, payload.len())
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            load_on_demand(
+                &root.0,
+                &selection,
+                "scenes/main.json",
+                |got, bytes| {
+                    reads += 1;
+                    assert_eq!(got, hash);
+                    let data = blobs.get(got).cloned().unwrap();
+                    assert_eq!(data.len(), bytes);
+                    Ok(data)
+                },
+            )
+            .unwrap(),
+            payload
+        );
+        assert_eq!(reads, 2);
+        assert_eq!(
+            load_on_demand(
+                &root.0,
+                &selection,
+                "scenes/main.json",
+                |_, _| {
+                    reads += 1;
+                    Err("cached".into())
+                },
+            )
+            .unwrap(),
+            payload
+        );
+        assert_eq!(reads, 2);
     }
 }
