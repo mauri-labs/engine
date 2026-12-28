@@ -1,6 +1,7 @@
 //! Ground-plane vehicle movement. Hosts supply fixed ticks, clearances and
 //! authority. Local +Z is forward and positive yaw turns toward +X.
 pub use crate::crew::Crew;
+pub mod boarding;
 pub mod clearance;
 pub mod landing;
 pub mod transfer;

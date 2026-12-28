@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Северный гребень · ночной этап</title>
+<link rel="stylesheet" href="../../web/widgets.css">
+<style>
+  html, body { margin: 0; background: #121418; }
+  .mauri-board { display: none; }
+  #board-prep { display: grid; }
+  .mauri:has(#race-prep:checked) #board-prep,
+  .mauri:has(#race-start:checked) #board-start,
+  .mauri:has(#race-log:checked) #board-log { display: grid; }
+  .mauri:has(#race-start:checked) #board-prep,
+  .mauri:has(#race-log:checked) #board-prep { display: none; }
+</style>
+<body class="mauri mauri-page">
+  <div class="mauri-shell">
+    <header class="mauri-top">
+      <div>
+        <p class="mauri-kicker">Клубный заезд</p>
+        <h1 class="mauri-title">Северный гребень</h1>
+      </div>
+      <p class="mauri-muted">12 кругов · 6 пилотов</p>
+    </header>
+
+    <div class="mauri-tabs" role="radiogroup" aria-label="Разделы этапа">
+      <label class="mauri-tab">
+        <input type="radio" name="race-screen" id="race-prep" value="prep" checked>
+        <span>Подготовка</span>
+      </label>
+      <label class="mauri-tab">
+        <input type="radio" name="race-screen" id="race-start" value="start">
+        <span>Старт</span>
+      </label>
+      <label class="mauri-tab">
+        <input type="radio" name="race-screen" id="race-log" value="log">
+        <span>Протокол</span>
+      </label>
+    </div>
+
+    <section class="mauri-board mauri-stack" id="board-prep" aria-label="Подготовка">
+      <form class="mauri-grid" action="#" method="get">
+        <div class="mauri-panel mauri-stack">
+          <h2>Трасса и болид</h2>
+          <div class="mauri-field">
+            <label for="track">Конфигурация</label>
+            <select class="mauri-select" id="track" name="track">
+              <option>Северный гребень, ночь</option>
+              <option>Северный гребень, короткий круг</option>
+              <option>Набережная, обратное направление</option>
+            </select>
+          </div>
+          <fieldset class="mauri-fieldset">
+            <legend>Выбор машины</legend>
+            <div class="mauri-choices">
+              <label class="mauri-choice">
+                <input type="radio" name="car" value="kestrel" checked>
+                <span>Kestrel R4 <small>лёгкий кузов, резкий вход в связки</small></span>
+              </label>
+              <label class="mauri-choice">
+                <input type="radio" name="car" value="volna">
+                <span>Volna GT <small>устойчива на мокром, мягче на торможении</small></span>
+              </label>
+              <label class="mauri-choice">
+                <input type="radio" name="car" value="granit">
+                <span>Granit S <small>тяжёлый, держит прямые гребня</small></span>
+              </label>
+            </div>
+          </fieldset>
+        </div>
+
+        <div class="mauri-panel mauri-stack">
+          <h2>Сетап</h2>
+          <label class="mauri-toggle">
+            <input type="checkbox" name="rain" checked>
+            <span class="mauri-toggle-ui" aria-hidden="true"></span>
+            Дождевая резина
+          </label>
+          <label class="mauri-toggle">
+            <input type="checkbox" name="telemetry">
+            <span class="mauri-toggle-ui" aria-hidden="true"></span>
+            Телеметрия на пит-уолл
+          </label>
+          <div class="mauri-field">
+            <label for="pressure">Давление шин, перед</label>
+            <input class="mauri-range" id="pressure" name="pressure" type="range" min="18" max="26" value="22">
+          </div>
+          <div class="mauri-field">
+            <label for="wing">Угол антикрыла</label>
+            <input class="mauri-range" id="wing" name="wing" type="range" min="1" max="12" value="7">
+          </div>
+          <div class="mauri-actions">
+            <button class="mauri-btn mauri-btn-primary" type="submit">Сохранить сетап</button>
+            <button class="mauri-btn mauri-btn-ghost" type="reset">Сбросить</button>
+            <button class="mauri-btn" type="button" disabled>Пит закрыт</button>
+          </div>
+        </div>
+      </form>
+    </section>
+
+    <section class="mauri-board mauri-stack" id="board-start" aria-label="Старт">
+      <div class="mauri-panel mauri-stack">
+        <h2>Готовность к старту</h2>
+        <div class="mauri-grid">
+          <div class="mauri-meter">
+            <header><span>Прогрев шин</span><span>78%</span></header>
+            <progress class="mauri-progress" max="100" value="78" aria-label="Прогрев шин">78%</progress>
+          </div>
+          <div class="mauri-meter">
+            <header><span>Топливо на 12 кругов</span><span>64%</span></header>
+            <progress class="mauri-progress" max="100" value="64" aria-label="Топливо">64%</progress>
+          </div>
+          <div class="mauri-meter">
+            <header><span>Сцепление</span><span>лучший сектор</span></header>
+            <progress class="mauri-progress mauri-progress-mint" max="100" value="91" aria-label="Сцепление">91%</progress>
+          </div>
+          <div class="mauri-meter">
+            <header><span>Износ тормозов</span><span>33%</span></header>
+            <progress class="mauri-progress" max="100" value="33" aria-label="Износ тормозов">33%</progress>
+          </div>
+        </div>
+        <div class="mauri-field">
+          <label for="limiter">Ограничитель на пит-лейн</label>
+          <input class="mauri-range" id="limiter" name="limiter" type="range" min="40" max="80" value="60">
+        </div>
+        <div class="mauri-actions">
+          <button class="mauri-btn mauri-btn-primary" type="button">На стартовую решётку</button>
+          <button class="mauri-btn" type="button">Запросить прогрев</button>
+          <button class="mauri-btn mauri-btn-ghost" type="button">Снять с этапа</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="mauri-board mauri-stack" id="board-log" aria-label="Протокол">
+      <div class="mauri-panel">
+        <h2>Протокол после 12 кругов</h2>
+        <div class="mauri-table-wrap">
+          <table class="mauri-table">
+            <caption>Северный гребень, ночной этап</caption>
+            <thead>
+              <tr>
+                <th class="mauri-pos" scope="col">#</th>
+                <th scope="col">Пилот</th>
+                <th class="mauri-time" scope="col">Время</th>
+                <th class="mauri-gap" scope="col">Отст.</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mauri-pos">1</td>
+                <td class="mauri-name">Александра Константинопольская-Воронцова</td>
+                <td class="mauri-time">18:42.116</td>
+                <td class="mauri-gap">+0.000</td>
+              </tr>
+              <tr class="mauri-fast">
+                <td class="mauri-pos">2</td>
+                <td class="mauri-name">Жан-Батист де ла Круа-Монтегю <span class="mauri-badge">лучший круг</span></td>
+                <td class="mauri-time">18:43.904</td>
+                <td class="mauri-gap">+1.788</td>
+              </tr>
+              <tr>
+                <td class="mauri-pos">3</td>
+                <td class="mauri-name">Михаил Аристархович Белозёров-Кайсаров</td>
+                <td class="mauri-time">18:47.051</td>
+                <td class="mauri-gap">+4.935</td>
+              </tr>
+              <tr>
+                <td class="mauri-pos">4</td>
+                <td class="mauri-name">Екатерина Владиславовна Чернобровцева</td>
+                <td class="mauri-time">18:51.440</td>
+                <td class="mauri-gap">+9.324</td>
+              </tr>
+              <tr>
+                <td class="mauri-pos">5</td>
+                <td class="mauri-name">Тимур Рашидович Насыйбуллин</td>
+                <td class="mauri-time">18:55.208</td>
+                <td class="mauri-gap">+13.092</td>
+              </tr>
+              <tr>
+                <td class="mauri-pos">6</td>
+                <td class="mauri-name">Софья-Мария Леопольдовна Габсбург-Ожешко</td>
+                <td class="mauri-time">19:02.773</td>
+                <td class="mauri-gap">+20.657</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

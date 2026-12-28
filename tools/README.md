@@ -105,7 +105,7 @@ node tools/reference2d.mjs ../harbor-sdk
 
 ## Import art
 
-For procedural models, import a self-contained `.forma` recipe with `mauri call asset_import` or MCP `asset_import`. Install the external Forma executable on the authoring machine and set `FORMA` if it is outside PATH. MCP can return a studio PNG with `preview: true`. The game uses the cooked GLB. See the [setup, example and measurements](../docs/forma.md).
+For procedural models, import a self-contained `.sculta` recipe with `mauri call asset_import` or MCP `asset_import`. Install the external Sculta executable on the authoring machine and set `SCULTA` if it is outside PATH. MCP can return a studio PNG with `preview: true`. The game uses the cooked GLB. See the [setup, example and measurements](../docs/sculta.md).
 
 Keep original files and their dependencies under the project's `sources/` directory to make the authoring project portable.
 
@@ -173,7 +173,7 @@ Use `expanded:true` to look up a compiled ID. Edit the source document that owns
 
 Matching compares tracked project inputs (scene, project JSON and schemas, Cargo.toml, src, sources, assets, scenes, prefabs). SDK changes, external dependencies, tool versions, manual dist edits and runtime state are outside this check. Session metadata refers to the export at launch. Hashing reads project files on demand. Avoid simultaneous external file writes during edits and builds.
 
-Run `python3 qa/agent-forma.py` with Forma, Chrome, a built `mauri`, and `MAURI_BIN` set to reproduce the full MCP exercise.
+Run `python3 qa/agent-sculta.py` with Sculta, Chrome, a built `mauri`, and `MAURI_BIN` set to reproduce the full MCP exercise.
 
 ## Scene transactions, resources and jobs
 

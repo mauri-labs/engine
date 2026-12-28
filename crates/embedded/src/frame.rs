@@ -1,13 +1,14 @@
 //! Shared surface frame lifecycle for games with custom materials.
 //! Counters describe submitted render passes, independent of draw-call totals.
 use crate::{
+    gpu::{surface_config, surface_extent as extent},
     planar::{Footprint, Targets},
     sunlight::ShadowMaps,
 };
 use wgpu::*;
 mod static_layer;
 mod static_policy;
-pub use static_layer::{StaticLayer, PACK_DEPTH_WGSL};
+pub use static_layer::{PACK_DEPTH_WGSL, StaticLayer};
 pub use static_policy::StaticWork;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,9 +37,6 @@ pub struct MainTargets {
     samples: u32,
     sample_depth: bool,
 }
-fn extent(width: u32, height: u32, cap: u32) -> (u32, u32) {
-    (width.clamp(1, cap), height.clamp(1, cap))
-}
 impl MainTargets {
     pub fn configure(
         surface: &Surface<'_>,
@@ -48,12 +46,19 @@ impl MainTargets {
         width: u32,
         height: u32,
     ) -> Result<SurfaceConfiguration, String> {
-        let (w, h) = extent(width, height, device.limits().max_texture_dimension_2d);
-        let mut config = surface
-            .get_default_config(adapter, w, h)
-            .ok_or("Unsupported surface")?;
-        config.format = format;
-        config.present_mode = PresentMode::Fifo;
+        let capabilities = surface.get_capabilities(adapter);
+        if !capabilities.formats.contains(&format)
+            || !capabilities.present_modes.contains(&PresentMode::Fifo)
+        {
+            return Err("Unsupported surface".into());
+        }
+        let config = surface_config(
+            format,
+            width,
+            height,
+            device.limits().max_texture_dimension_2d,
+            CompositeAlphaMode::Auto,
+        );
         surface.configure(device, &config);
         Ok(config)
     }

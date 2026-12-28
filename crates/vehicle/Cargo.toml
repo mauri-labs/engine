@@ -6,8 +6,11 @@ license.workspace = true
 description = "Optional four-wheel suspension, steering and tire force model"
 
 [dependencies]
+engine-time = { path = "../time", optional = true }
 glam = "0.27"
+libm = "0.2"
 engine-physics = { path = "../physics", optional = true }
 
 [features]
-physics = ["dep:engine-physics"]
+physics = ["dep:engine-physics", "dep:engine-time"]
+racing = ["dep:engine-time"]

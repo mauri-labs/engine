@@ -43,7 +43,8 @@ Match clients import multiplayer_client::Session from the external
 ## Vehicle dynamics
 
 [mauri-vehicle](../crates/vehicle/src/lib.rs) depends only on glam by default.
-Use `Config::default()` for rear drive or `Config::front_drive()` for front drive.
+Use `Config::default()` for rear drive, `Config::front_drive()` for front drive
+or `Config::all_drive()` for a fixed 50/50 split across both axles.
 `Car::new` checks the supplied parameters. Keep one Car per chassis. X points
 right, Y up, −Z forward. Distances are metres, forces newtons. Wheel order is
 front left, front right, rear left, rear right. `Car::step` accepts contact
@@ -55,7 +56,9 @@ while preserving wheel angles and steering within the new range. Mass,
 gravity, wheel geometry and rest length are fixed for the chassis. The
 static suspension sag determines spring stiffness. The optional
 `Config::max_drive_power` limits mechanical power in watts, split equally
-between driven wheels. `max_drive_force` is the limit in newtons per wheel.
+between driven wheels. `max_drive_force` is the per-wheel limit in newtons
+for a driven pair. With `Drive::All` each wheel gets half that force limit
+and a quarter of the power budget. The handbrake cuts rear drive independently.
 `rear_grip` scales the rear tires on top of the per-contact surface.
 A failed update leaves the complete car unchanged.
 

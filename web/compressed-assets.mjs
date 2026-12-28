@@ -35,8 +35,41 @@ export async function unpackResponse(source, type = 'application/octet-stream', 
   })
 }
 
+// Self-contained so an inline script can start compiling a preloaded module.
+// Returning null leaves any pending response for the ordinary loader.
+export function precompileWasm(source, preloaded, unpack = unpackResponse) {
+  if (typeof WebAssembly === 'undefined' || typeof WebAssembly.compileStreaming !== 'function' ||
+      typeof DecompressionStream !== 'function') return null
+  const url = source?.url
+  if (!url || !preloaded?.has?.(url)) return null
+  const compiled = WebAssembly.compileStreaming(unpack(source, 'application/wasm', {preloaded}))
+  compiled.catch(() => {}) // The eventual consumer handles the rejection.
+  return compiled
+}
+
+// For a small known set of immutable launch assets, overlap decoding with
+// compilation. Only consume responses the caller already chose to request.
+export function prepareAssets(sources, preloaded, unpack = unpackResponse) {
+  const ready = new Map()
+  for (const source of sources) {
+    if (!preloaded.has(source.url) || ready.has(source.url)) continue
+    const bytes = unpack(source, undefined, {preloaded})
+      .then(response => response.arrayBuffer())
+      .then(buffer => new Uint8Array(buffer))
+    bytes.catch(() => {}) // Forward the original failure to initialAsset.
+    ready.set(source.url, bytes)
+  }
+  return ready
+}
+
 export async function unpackAsset(source, options) {
-  return new Uint8Array(await (await unpackResponse(source, undefined, options)).arrayBuffer())
+  const {ready, ...rest} = options ?? {}
+  if (ready?.has(source.url)) {
+    const pending = ready.get(source.url)
+    ready.delete(source.url)
+    return pending
+  }
+  return new Uint8Array(await (await unpackResponse(source, undefined, rest)).arrayBuffer())
 }
 
 // Only wait for the small representation. If it is missing or corrupted,

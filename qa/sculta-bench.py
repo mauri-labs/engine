@@ -1,4 +1,4 @@
-"""Optional comparison. Run with Python containing bpy and Forma on PATH."""
+"""Optional comparison. Run with Python containing bpy and Sculta on PATH."""
 
 import json
 import os
@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mauri_binary import ENGINE, asset_import, mauri, new_rust_project
 
 here = Path(__file__).resolve()
-recipe = here.parent / "fixtures/frame.forma"
+recipe = here.parent / "fixtures/frame.sculta"
 
 
 def blender(out):
@@ -64,7 +64,7 @@ def measure(root, name):
         [sys.executable, str(here), "--generate", str(target)]
         if name == "bpy"
         else [
-            os.environ.get("FORMA", "forma"),
+            os.environ.get("SCULTA", "sculta"),
             "eval",
             "--strict",
             "--no-fs",
@@ -80,28 +80,28 @@ def measure(root, name):
     binary = mauri()
     env = mauri_env()
     new_rust_project(binary, root, env=env, cwd=ENGINE)
-    if name == "forma":
+    if name == "sculta":
         sources = root / "sources"
         sources.mkdir(exist_ok=True)
-        shutil.copyfile(recipe, sources / "frame.forma")
-        import_path = "sources/frame.forma"
+        shutil.copyfile(recipe, sources / "frame.sculta")
+        import_path = "sources/frame.sculta"
     else:
         import_path = f"{name}.glb"
     data = asset_import(binary, root, import_path, name=name, env=env, cwd=ENGINE)
     end = time.perf_counter()
     verify(root / data["asset"])
     direct_ms = None
-    if name == "forma":
+    if name == "sculta":
         begin = time.perf_counter()
         direct = asset_import(
-            binary, root, "sources/frame.forma", name="direct", env=env, cwd=ENGINE
+            binary, root, "sources/frame.sculta", name="direct", env=env, cwd=ENGINE
         )
         direct_ms = round((time.perf_counter() - begin) * 1000, 2)
         assert direct["sha256"] == data["sha256"]
     return dict(
         export_ms=round((generated - start) * 1000, 2),
         total_ms=round((end - start) * 1000, 2),
-        **({"direct_ms": direct_ms} if name == "forma" else {}),
+        **({"direct_ms": direct_ms} if name == "sculta" else {}),
         triangles=data["metrics"]["after"]["triangles"],
         bytes=data["bytes"],
     )
@@ -125,7 +125,7 @@ if __name__ == "__main__":
         blender(sys.argv[2])
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            runs = {"forma": [], "bpy": []}
+            runs = {"sculta": [], "bpy": []}
             for i in range(
                 10
             ):  # warm both paths once, alternate order, fresh processes
@@ -142,8 +142,8 @@ if __name__ == "__main__":
                 }
                 for k, rows in runs.items()
             }
-            medians["forma"]["direct_ms"] = statistics.median(
-                r["direct_ms"] for r in runs["forma"]
+            medians["sculta"]["direct_ms"] = statistics.median(
+                r["direct_ms"] for r in runs["sculta"]
             )
             import importlib.metadata
 
@@ -157,8 +157,8 @@ if __name__ == "__main__":
                         mauri=subprocess.check_output(
                             [mauri(), "--version"], text=True, cwd=ENGINE
                         ).strip(),
-                        forma=subprocess.check_output(
-                            [os.environ.get("FORMA", "forma"), "--version"], text=True
+                        sculta=subprocess.check_output(
+                            [os.environ.get("SCULTA", "sculta"), "--version"], text=True
                         ).strip(),
                         medians=medians,
                         runs=runs,

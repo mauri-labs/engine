@@ -61,3 +61,8 @@ pub use sqlite::SqliteSlots;
 pub mod world_store;
 #[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
 pub mod world_sqlite;
+
+pub mod scoped;
+pub mod session;
+#[cfg(not(target_arch="wasm32"))]
+pub mod atomic;

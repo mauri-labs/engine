@@ -56,3 +56,41 @@ test("input bypasses idle deadline and missed frames never cause catch-up bursts
   assert(!p.due(8001));
   assert(p.due(8033));
 });
+
+test('submit a visible scene immediately and defer upgrades past a paint opportunity', async () => {
+  const {presentFirstFrame} = await import('./frame-pacing.mjs')
+  const scheduled = [], trace = [], page = new EventTarget()
+  page.hidden = false
+  const stop = presentFirstFrame(() => { trace.push('draw'); return true }, () => trace.push('upgrade'),
+    {page, raf: f => scheduled.push(f)})
+  assert.deepEqual(trace, ['draw'])
+  scheduled.shift()()
+  assert.deepEqual(trace, ['draw'])
+  scheduled.shift()()
+  assert.deepEqual(trace, ['draw', 'upgrade'])
+  stop()
+  page.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(scheduled.length, 0)
+})
+
+test('hidden launch waits for visibility, revocation cancels presentation', async () => {
+  const {presentFirstFrame} = await import('./frame-pacing.mjs')
+  const page = new EventTarget(), scheduled = []
+  page.hidden = true
+  const start = draw => presentFirstFrame(draw, assert.fail,{page,raf: f => scheduled.push(f)})
+  start(assert.fail)()
+  let count=0
+  start(()=>{count++; return false})
+  page.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(count,0)
+  assert.equal(scheduled.length,0)
+  page.hidden=false
+  page.dispatchEvent(new Event('visibilitychange'))
+  page.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(count,1)
+  assert.equal(scheduled.length,0)
+  const stop=start(()=>true)
+  stop()
+  scheduled.shift()()
+  assert.equal(scheduled.length,0)
+})

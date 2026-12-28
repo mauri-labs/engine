@@ -8,6 +8,22 @@
 #[cfg(feature = "physics")]
 mod physics;
 pub mod suspension;
+#[cfg(feature = "physics")]
+pub mod drift;
+#[cfg(feature = "racing")]
+pub mod gearbox;
+#[cfg(feature = "racing")]
+pub mod camera;
+#[cfg(feature = "racing")]
+pub mod drivers;
+#[cfg(feature = "racing")]
+pub mod pilot;
+#[cfg(feature = "racing")]
+pub mod laps;
+#[cfg(feature = "racing")]
+pub mod line;
+#[cfg(feature = "racing")]
+pub mod recovery;
 
 use glam::{Quat, Vec3};
 
@@ -15,7 +31,7 @@ use suspension::{wheel_step, SuspensionParams, WheelAxes, WheelContact, WheelCon
 
 const WHEEL_COUNT: usize = 4;
 
-/// Driven axle for throttle.
+/// Driven wheels for throttle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Drive {
     /// Throttle on the front pair.
@@ -23,6 +39,11 @@ pub enum Drive {
     /// Throttle on the rear pair.
     #[default]
     Rear,
+    /// Throttle on all four wheels, 50/50 front and rear.
+    ///
+    /// Each wheel uses half the 2WD per-wheel force ceiling and one quarter of
+    /// [`Config::max_drive_power`], so aggregate drive matches Front or Rear.
+    All,
 }
 
 /// Chassis, suspension and tire limits. Distances are metres.
@@ -60,10 +81,12 @@ pub struct Config {
     pub lateral_stiffness: f32,
     /// Coulomb friction coefficient on dry ground.
     pub friction_coefficient: f32,
-    /// Peak drive force per driven wheel.
+    /// Peak drive force per driven wheel on Front or Rear.
+    /// [`Drive::All`] applies half of this on each of the four wheels.
     pub max_drive_force: f32,
     /// Total mechanical power at the driven wheels (W), split equally.
-    /// None keeps the force limit independent of speed.
+    /// Front and Rear give each driven wheel half; [`Drive::All`] gives each
+    /// wheel a quarter. None keeps the force limit independent of speed.
     pub max_drive_power: Option<f32>,
     /// Rear tire grip relative to the front pair on the same surface.
     pub rear_grip: f32,
@@ -74,7 +97,7 @@ pub struct Config {
     /// Raise static-ground wheel impulses along the hit normal, metres.
     /// Zero keeps each impulse at the contact. Capped at chassis clearance.
     pub force_height: f32,
-    /// Driven axle.
+    /// Driven wheels.
     pub drive: Drive,
 }
 
@@ -113,6 +136,14 @@ impl Config {
     pub fn front_drive() -> Self {
         Self {
             drive: Drive::Front,
+            ..Self::default()
+        }
+    }
+
+    /// Generic all-wheel-drive preset with the same chassis numbers as [`Self::default`].
+    pub fn all_drive() -> Self {
+        Self {
+            drive: Drive::All,
             ..Self::default()
         }
     }
@@ -175,6 +206,25 @@ impl Config {
         match self.drive {
             Drive::Front => wheel < 2,
             Drive::Rear => wheel >= 2,
+            Drive::All => true,
+        }
+    }
+
+    /// Per-wheel share of [`Self::max_drive_force`]. All uses half so four wheels
+    /// match the 2WD pair total.
+    fn drive_force_scale(&self) -> f32 {
+        match self.drive {
+            Drive::All => 0.5,
+            Drive::Front | Drive::Rear => 1.0,
+        }
+    }
+
+    /// Per-wheel share of [`Self::max_drive_power`]. All uses a quarter so four
+    /// wheels match the 2WD pair total.
+    fn drive_power_share(&self) -> f32 {
+        match self.drive {
+            Drive::All => 0.25,
+            Drive::Front | Drive::Rear => 0.5,
         }
     }
 }
@@ -332,12 +382,17 @@ impl Car {
             };
             // Brakes are applied below so a stationary patch cannot chatter.
             let driven = self.config.driven(i);
+            if driven {
+                params.max_drive_force *= self.config.drive_force_scale();
+            }
             if let (true, Some(power)) = (driven, self.config.max_drive_power) {
                 // Mechanical power P = F v. At launch the force limit alone applies.
                 let (tangent, _) = tangent_basis(contact.normal.normalize(), forward);
                 let speed = contact.velocity.dot(tangent).abs();
                 if speed > 0. {
-                    params.max_drive_force = params.max_drive_force.min(0.5 * power / speed);
+                    params.max_drive_force = params
+                        .max_drive_force
+                        .min(self.config.drive_power_share() * power / speed);
                 }
             }
             let controls = WheelControls {
@@ -417,7 +472,8 @@ fn suspension_params(config: Config, grip: f32) -> SuspensionParams {
 }
 
 fn wheel_forward(rotation: Quat, steer: f32) -> Vec3 {
-    let local = Vec3::new(steer.sin(), 0.0, -steer.cos());
+    let (sin, cos) = libm::sincosf(steer);
+    let local = Vec3::new(sin, 0.0, -cos);
     (rotation * local).normalize_or_zero()
 }
 
@@ -635,6 +691,7 @@ mod tests {
             assert!(Car::new(invalid).is_err());
         }
         assert!(Config::front_drive().validate().is_ok());
+        assert!(Config::all_drive().validate().is_ok());
         assert!(Config {
             max_compression: 0.01,
             ..Config::default()
@@ -725,6 +782,27 @@ mod tests {
         assert!(wheels[1].force.z < -100.0);
         assert!(wheels[2].force.z.abs() < 1.0);
         assert!(wheels[3].force.z.abs() < 1.0);
+    }
+
+    #[test]
+    fn all_drive_pushes_all_four_forward() {
+        let mut car = Car::new(Config::all_drive()).unwrap();
+        let input = Controls {
+            throttle: 1.0,
+            ..Controls::default()
+        };
+        let wheels = car.step(
+            1.0 / 60.0,
+            Quat::IDENTITY,
+            input,
+            grounded_hits(car.config.static_distance, Vec3::ZERO),
+        );
+        for wheel in wheels {
+            assert!(wheel.force.z < -50.0);
+        }
+        let front = wheels[0].force.z + wheels[1].force.z;
+        let rear = wheels[2].force.z + wheels[3].force.z;
+        assert!((front - rear).abs() < 1.0);
     }
 
     #[test]
@@ -917,6 +995,116 @@ mod tests {
                 assert!((total - expected).abs() < 0.1);
             }
         }
+    }
+
+    #[test]
+    fn all_drive_matches_two_wheel_torque_and_power() {
+        let two_wheel = Config {
+            max_drive_power: None,
+            max_drive_force: 2000.,
+            ..Config::default()
+        };
+        let all = Config {
+            drive: Drive::All,
+            ..two_wheel
+        };
+        let hits = grounded_hits(two_wheel.static_distance, Vec3::ZERO);
+        let input = Controls {
+            throttle: 1.,
+            ..Default::default()
+        };
+        let rear = Car::new(two_wheel)
+            .unwrap()
+            .step(1. / 60., Quat::IDENTITY, input, hits);
+        let awd = Car::new(all)
+            .unwrap()
+            .step(1. / 60., Quat::IDENTITY, input, hits);
+        let rear_total: f32 = rear.iter().map(|w| -w.force.z).sum();
+        let awd_total: f32 = awd.iter().map(|w| -w.force.z).sum();
+        assert!((rear_total - 4000.).abs() < 0.1);
+        assert!((awd_total - rear_total).abs() < 0.1);
+        for wheel in awd {
+            assert!((-wheel.force.z - 1000.).abs() < 0.1);
+        }
+        for i in 2..4 {
+            assert!((-awd[i].force.z - 0.5 * -rear[i].force.z).abs() < 0.1);
+        }
+
+        let two_wheel = Config {
+            max_drive_power: Some(60_000.),
+            ..two_wheel
+        };
+        let all = Config {
+            max_drive_power: Some(60_000.),
+            ..all
+        };
+        for speed in [30., -30.] {
+            let hits = grounded_hits(two_wheel.static_distance, Vec3::NEG_Z * speed);
+            let rear = Car::new(two_wheel)
+                .unwrap()
+                .step(1. / 60., Quat::IDENTITY, input, hits);
+            let awd = Car::new(all)
+                .unwrap()
+                .step(1. / 60., Quat::IDENTITY, input, hits);
+            let rear_total: f32 = rear.iter().map(|w| -w.force.z).sum();
+            let awd_total: f32 = awd.iter().map(|w| -w.force.z).sum();
+            assert!((rear_total - 2000.).abs() < 0.1);
+            assert!((awd_total - rear_total).abs() < 0.1);
+            for wheel in awd {
+                assert!((-wheel.force.z - 500.).abs() < 0.1);
+            }
+            for i in 2..4 {
+                assert!((-awd[i].force.z - 0.5 * -rear[i].force.z).abs() < 0.1);
+            }
+        }
+    }
+
+    #[test]
+    fn all_drive_handbrake_cuts_rear_throttle_and_grip() {
+        let velocity = Vec3::new(4.0, 0.0, -6.0);
+        let mut free = Car::new(Config::all_drive()).unwrap();
+        let mut locked = Car::new(Config::all_drive()).unwrap();
+        let open = free.step(
+            1.0 / 60.0,
+            Quat::IDENTITY,
+            Controls::default(),
+            grounded_hits(free.config.static_distance, velocity),
+        );
+        let held = locked.step(
+            1.0 / 60.0,
+            Quat::IDENTITY,
+            Controls {
+                handbrake: 1.0,
+                ..Controls::default()
+            },
+            grounded_hits(locked.config.static_distance, velocity),
+        );
+        let rear_open = open[2].force.x.abs() + open[3].force.x.abs();
+        let rear_held = held[2].force.x.abs() + held[3].force.x.abs();
+        let front_open = open[0].force.x.abs() + open[1].force.x.abs();
+        let front_held = held[0].force.x.abs() + held[1].force.x.abs();
+        assert!(rear_held < rear_open * 0.75);
+        assert!((front_held - front_open).abs() < front_open * 0.2 + 1.0);
+
+        let mut car = Car::new(Config {
+            max_drive_force: 2000.,
+            ..Config::all_drive()
+        })
+        .unwrap();
+        let wheels = car.step(
+            1.0 / 60.0,
+            Quat::IDENTITY,
+            Controls {
+                throttle: 1.0,
+                handbrake: 1.0,
+                ..Controls::default()
+            },
+            grounded_hits(car.config.static_distance, Vec3::ZERO),
+        );
+        assert!(wheels[0].force.z < -50.0);
+        assert!(wheels[1].force.z < -50.0);
+        assert!(wheels[2].force.z.abs() < 1.0);
+        assert!(wheels[3].force.z.abs() < 1.0);
     }
 
     #[test]

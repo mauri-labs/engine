@@ -16,3 +16,4 @@ pub mod steering;
 pub mod trails;
 pub mod transport;
 pub mod utility;
+pub mod objective;

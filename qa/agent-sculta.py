@@ -1,4 +1,4 @@
-"""Run from Engine with Forma, Chrome and the Web build toolchain installed."""
+"""Run from Engine with Sculta, Chrome and the Web build toolchain installed."""
 
 import json
 import os
@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as folder:
                     "params": {
                         "protocolVersion": "2025-11-25",
                         "capabilities": {},
-                        "clientInfo": {"name": "agent-forma", "version": "1"},
+                        "clientInfo": {"name": "agent-sculta", "version": "1"},
                     },
                 }
             )
@@ -72,9 +72,9 @@ with tempfile.TemporaryDirectory() as folder:
             return json.loads(result["content"][0]["text"])
 
         call("project_new")
-        path = "sources/frame.forma"
+        path = "sources/frame.sculta"
         call(
-            "write_file", path=path, content=Path("qa/fixtures/frame.forma").read_text()
+            "write_file", path=path, content=Path("qa/fixtures/frame.sculta").read_text()
         )
         call("asset_import", path=path, preview=True)
         call("game_build")
@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as folder:
         assert (state["buildStatus"], state["sessionStatus"]) == ("matching", "stale")
         game = call("game_run")
         assert call("game_capture")["sessionStatus"] == "matching"
-        assert '"triangles": 32' in json.dumps(game["stats"])
+        assert '"triangles": 64' in json.dumps(game["stats"])
         other = call(
             "scene_apply",
             expectedRevision=change["revision"],
@@ -117,5 +117,5 @@ with tempfile.TemporaryDirectory() as folder:
         print(
             "PASS",
             game["backend"],
-            "32 triangles, stale export/session, conflicts, exact restore",
+            "64 triangles, stale export/session, conflicts, exact restore",
         )

@@ -4,18 +4,26 @@ pub mod procedural;
 pub mod decal;
 pub mod solid_grid;
 pub mod view_target;
+mod presentation;
 pub mod post_process;
 pub mod ambient_occlusion;
 pub mod screen_effect;
 pub mod morph;
 pub mod compressed_texture;
 mod crowd_quality;
+mod mesh_page;
+mod mesh_bounds;
+mod depth_batch;
+use depth_batch::Depth;
+mod page_atlas;
 mod pose_points;
 mod reach;
 pub use reach::Reach;
 pub use pose_points::PosePoint;
 mod model_cost;
 mod compact_vertices;
+mod geometry_lod;
+mod cluster_lod;
 mod rigid_bounds;
 use model_cost::ModelCost;
 mod cascades;
@@ -27,10 +35,13 @@ pub use engine_embedded::pose_quality::PoseProfile;
 mod physics_lines;
 mod shape;
 mod texture;
+mod scene_upload;
+pub use scene_upload::SceneUpload;
 use asset::{Asset, Material, Primitive, Skeleton, Vertex};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
-pub use lighting::{Lighting, PointLight};
+pub use lighting::{Lighting, PointLight, pack_contact_cutouts};
+pub use engine_embedded::environment::ReflectionProbe;
 pub use texture::upload_material_image;
 pub use engine_embedded::gpu::texture_compression_features;
 use lighting::Shadow;
@@ -166,6 +177,9 @@ impl InstanceData {
     }
 }
 struct Mesh {
+    half: Vec3,
+    depth: Depth,
+    lod: Option<Box<geometry_lod::Levels>>,
     v: Buffer,
     i: Buffer,
     fmt: IndexFormat,
@@ -174,19 +188,80 @@ struct Mesh {
     center: Vec3,
     radius: f32,
 }
+struct MaterialTargetSource {
+    params: Buffer,
+    mr_view: TextureView,
+    mr_sampler: Sampler,
+    normal_view: TextureView,
+    normal_sampler: Sampler,
+    paged: bool,
+}
 struct SurfaceMaterial {
+    opaque_depth: bool,
     bind: BindGroup,
     mode: usize,
+    target_source: Option<MaterialTargetSource>,
+}
+struct AssetTarget {
+    target: view_target::ViewTarget,
+    bound: bool,
+    mat_index: usize,
 }
 struct Model {
+    original_indices: bool,
+    clusters: Vec<Option<cluster_lod::Cluster>>,
     rigid_bounds: rigid_bounds::Bounds,
     cost_slot: usize,
     texture_bytes: u64,
+    atlas: Option<page_atlas::PageAtlas>,
+    saved_pages: HashMap<usize, Vec<Mesh>>,
     meshes: Vec<Mesh>,
     mats: Vec<SurfaceMaterial>,
     skeleton: Option<Skeleton>,
 }
+impl Model {
+    fn all_meshes(&self) -> impl Iterator<Item = &Mesh> {
+        self.meshes
+            .iter()
+            .chain(self.saved_pages.values().flat_map(|meshes| meshes.iter()))
+    }
+    fn vertex_bytes(&self) -> u64 {
+        self.all_meshes().map(|m| m.v.size() + m.depth_sizes().0).sum()
+    }
+    fn index_bytes(&self) -> u64 {
+        self.all_meshes()
+            .map(|m| m.i.size() + m.depth_sizes().1 + m.lod.as_ref().map_or(0, |l| l.extra_bytes()))
+            .sum()
+    }
+    fn material_texture_bytes(&self) -> u64 {
+        self.texture_bytes + self.atlas.as_ref().map_or(0, |a| a.bytes)
+    }
+}
 type Palette = [[f32; 4]; 4];
+
+/// CPU-only GLB decode result. Safe to build on a worker thread and install later.
+pub struct DecodedScene {
+    asset: Asset,
+    clusters: Vec<Option<cluster_lod::Cluster>>,
+    rigid_bounds: rigid_bounds::Bounds,
+    input_len: u64,
+    mipmaps: HashMap<(usize, bool), Vec<Vec<u8>>>,
+}
+impl DecodedScene {
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let mut marked = Vec::new();
+        let mut clusters = Vec::new();
+        let asset = Asset::load_marked(bytes, &mut marked, &mut clusters)?;
+        let rigid_bounds = rigid_bounds::Bounds::build(&asset, &marked);
+        Ok(Self {
+            asset,
+            clusters,
+            rigid_bounds,
+            input_len: bytes.len() as u64,
+            mipmaps: HashMap::new(),
+        })
+    }
+}
 
 /// Per-entity direct lighting receiver mask bit for `Lighting.points` index `0` (first point lamp each frame).
 pub const DIRECT_LIGHT_RECEIVER_POINT0: u8 = 1 << 0;
@@ -221,17 +296,25 @@ pub struct Renderer {
     clear_color: Color,
     camera: (Buffer, BindGroup),
     reflections: bool,
+    installed_probes: Vec<ReflectionProbe>,
+    probes_dirty: bool,
+    highlight_knee: f32,
+    probe_roughness_limit: f32,
     lightmap_enabled: bool,
     lightmap: Vec<engine_embedded::environment::PlanarLightmap>,
+    contact_cutouts: [f32; lighting::CONTACT_CUTOUT_UNIFORM_FLOATS],
     camera_layout: BindGroupLayout,
     debug_lines: physics_lines::PhysicsLines,
     mats: BindGroupLayout,
     skin_layout: BindGroupLayout,
     palettes: Vec<(Buffer, BindGroup)>,
     sampler: Sampler,
+    target_sampler: Sampler,
     white: TextureView,
+    empty_page_table: Buffer,
     pipelines: Vec<RenderPipeline>,
     models: HashMap<String, Model>,
+    view_targets: HashMap<String, AssetTarget>,
     costs: Vec<ModelCost>,
     shadow: Shadow,
     near_shadow_radius: Option<f32>,
@@ -261,8 +344,11 @@ pub struct Renderer {
     depth: TextureView,
     /// When true, the forward pass stores depth for depth-texture sampling (offscreen probes).
     pub(crate) depth_attachment_store: bool,
+    linear_output: bool,
     samples: u32,
     multisampled: Option<TextureView>,
+    presentation: presentation::Presentation,
+    surface_cap: u32,
     width: u32,
     height: u32,
 }
@@ -346,6 +432,67 @@ fn instances(device: &Device, n: usize) -> Buffer {
         mapped_at_creation: false,
     })
 }
+const LINEAR_CLEAR_RGB: [f64; 3] = [0.034, 0.052, 0.079];
+fn display_channel(linear: f64) -> f64 {
+    if linear <= 0.0031308 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1. / 2.4) - 0.055
+    }
+}
+fn clear_color_for(format: TextureFormat, linear_output: bool) -> Color {
+    let encode = |c| {
+        if format.is_srgb() || linear_output {
+            c
+        } else {
+            display_channel(c)
+        }
+    };
+    Color {
+        r: encode(LINEAR_CLEAR_RGB[0]),
+        g: encode(LINEAR_CLEAR_RGB[1]),
+        b: encode(LINEAR_CLEAR_RGB[2]),
+        a: 1.,
+    }
+}
+fn frame_references_key(frame: &Frame, key: &str) -> bool {
+    frame.entities.iter().any(|e| {
+        e.visible && e.asset.as_deref().or(e.shape.as_deref()).unwrap_or("box") == key
+    })
+}
+impl Mesh {
+    fn depth_sizes(&self) -> (u64, u64) {
+        match &self.depth {
+            Depth::Batch(batch) => (batch.v.size(), batch.i.size()),
+            _ => (0, 0),
+        }
+    }
+}
+
+// Primitive groups in a glTF mesh share an instance transform. Keep depth
+// batches within those boundaries so animation and page replacement stay local.
+fn upload_group(device: &Device, primitives: Vec<Primitive>, mats: &[SurfaceMaterial],
+                groups: &[Vec<usize>], rigid: bool) -> Vec<Mesh> {
+    let mut depth: Vec<_> = primitives.iter().map(|_| Depth::Single).collect();
+    if rigid {
+        for ids in groups {
+            if ids.len() < 2 { continue; }
+            let start = ids[0];
+            let end = start + ids.len();
+            let group = &primitives[start..end];
+            let eligible: Vec<_> = group.iter().map(|p| mats[p.material].opaque_depth).collect();
+            let batch = depth_batch::build(device, group, &eligible);
+            for (dst, value) in depth[start..end].iter_mut().zip(batch) {
+                *dst = value;
+            }
+        }
+    }
+    primitives.into_iter().zip(depth).map(|(p, depth)| {
+        let mut mesh = upload(device, p);
+        mesh.depth = depth;
+        mesh
+    }).collect()
+}
 fn upload(device: &Device, mut p: Primitive) -> Mesh {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = -lo;
@@ -379,6 +526,9 @@ fn upload(device: &Device, mut p: Primitive) -> Mesh {
         usage: BufferUsages::INDEX,
     });
     Mesh {
+        half: (hi - lo) * 0.5,
+        depth: Depth::Single,
+        lod: None,
         v,
         i,
         fmt: if short {
@@ -500,6 +650,17 @@ impl Renderer {
                 count: None,
             });
         }
+        entries.push(BindGroupLayoutEntry {
+            binding: 7,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        });
+        entries.push(block(8, ShaderStages::FRAGMENT));
         let mats = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Material"),
             entries: &entries,
@@ -561,6 +722,16 @@ impl Renderer {
             min_filter: FilterMode::Linear,
             ..Default::default()
         });
+        let target_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("Render target sampler"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: FilterMode::Nearest,
+            lod_max_clamp: 0.,
+            ..Default::default()
+        });
         let (white, _) = texture::upload(
             &device,
             &queue,
@@ -572,27 +743,19 @@ impl Renderer {
             false,
             false,
         );
-        let (width, height) = (width.max(1), height.max(1));
+        let empty_page_table = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Empty page table"),
+            contents: &[0u8; 1024],
+            usage: BufferUsages::UNIFORM,
+        });
+        let surface_cap = device.limits().max_texture_dimension_2d;
+        let (width, height) = engine_embedded::gpu::surface_extent(width, height, surface_cap);
         let ds = attachment(&device,width,height,TextureFormat::Depth24Plus,samples);
         let multisampled=(samples>1).then(||attachment(&device,width,height,format,samples));
         let buf = instances(&device, 1);
         // sRGB attachments convert linear clear values in hardware. A plain
         // UNORM canvas receives the encoded display values used by our fragment shader.
-        let display = |linear: f64| {
-            if format.is_srgb() {
-                linear
-            } else if linear <= 0.0031308 {
-                12.92 * linear
-            } else {
-                1.055 * linear.powf(1. / 2.4) - 0.055
-            }
-        };
-        let clear_color = Color {
-            r: display(0.034),
-            g: display(0.052),
-            b: display(0.079),
-            a: 1.,
-        };
+        let clear_color = clear_color_for(format, false);
         let r = Self {
             timer: gpu_time::Timer::new(&device, &queue),
             device,
@@ -602,15 +765,22 @@ impl Renderer {
             clear_color,
             camera: (ub, bind),
             reflections: true,
+            installed_probes: Vec::new(),
+            probes_dirty: false,
+            highlight_knee: 0.,
+            probe_roughness_limit: 1.,
             lightmap_enabled: true,
             lightmap:vec![],
+            contact_cutouts: [0.; lighting::CONTACT_CUTOUT_UNIFORM_FLOATS],
             camera_layout,
             debug_lines: Default::default(),
             mats,
             skin_layout,
             palettes: vec![(skin, bones)],
             sampler,
+            target_sampler,
             white,
+            empty_page_table,
             shadow,
             near_shadow_radius: None,
             near_shadow_extent: None,
@@ -629,6 +799,7 @@ impl Renderer {
             last_instances: 0,
             last_triangles: 0,
             models: Default::default(),
+            view_targets: Default::default(),
             costs: Vec::new(),
             instances: buf,
             cap: 1,
@@ -641,8 +812,11 @@ impl Renderer {
             asset_geometry_texture_total: 0,
             depth: ds,
             depth_attachment_store: false,
+            linear_output: false,
             samples,
             multisampled,
+            presentation: Default::default(),
+            surface_cap,
             width,
             height,
         };
@@ -664,14 +838,18 @@ impl Renderer {
             metallic: 0.,
             ..Default::default()
         };
-        let material = self.make_material(m, &HashMap::new(), &HashMap::new());
+        let material = self.make_material(m, &HashMap::new(), &HashMap::new(), None);
         let mesh = upload(&self.device, primitive);
         self.models.insert(
             key.into(),
             Model {
+                original_indices: true,
                 cost_slot: usize::MAX,
+                clusters: Vec::new(),
                 rigid_bounds: Default::default(),
                 texture_bytes: 0,
+                atlas: None,
+                saved_pages: HashMap::new(),
                 meshes: vec![mesh],
                 mats: vec![material],
                 skeleton: None,
@@ -683,43 +861,97 @@ impl Renderer {
         m: Material,
         textures: &HashMap<(usize, bool), TextureView>,
         samplers: &HashMap<texture::Sampling, Sampler>,
+        page_atlas: Option<(&page_atlas::PageAtlas, [f32; 4])>,
     ) -> SurfaceMaterial {
-        let data = m.uniform_data();
+        let base_data = m.uniform_data();
+        let page_params = page_atlas.map_or([0.; 4], |(_, params)| params);
+        let data = [
+            base_data[0],
+            base_data[1],
+            base_data[2],
+            base_data[3],
+            base_data[4],
+            page_params,
+        ];
         let u = self.device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Material parameters"),
             contents: bytemuck::cast_slice(&data),
             usage: BufferUsages::UNIFORM,
         });
-        let mut entries = vec![BindGroupEntry {
-            binding: 0,
-            resource: u.as_entire_binding(),
-        }];
-        for (i, (map, srgb)) in [(m.base, true), (m.mr, false), (m.normal, false)]
-            .into_iter()
-            .enumerate()
-        {
-            let view = map
-                .and_then(|t| textures.get(&(t.image, srgb)))
-                .unwrap_or(&self.white);
-            let sampler = map
-                .and_then(|t| samplers.get(&t.sampling))
-                .unwrap_or(&self.sampler);
-            entries.push(BindGroupEntry {
-                binding: 1 + i as u32,
-                resource: BindingResource::TextureView(view),
+        let view_for = |map: Option<texture::Map>, srgb: bool| {
+            map.and_then(|t| textures.get(&(t.image, srgb)))
+                .unwrap_or(&self.white)
+        };
+        let sampler_for = |map: Option<texture::Map>| {
+            map.and_then(|t| samplers.get(&t.sampling))
+                .unwrap_or(&self.sampler)
+        };
+        let base_view = view_for(m.base, true);
+        let base_sampler = sampler_for(m.base);
+        let mr_view = view_for(m.mr, false);
+        let mr_sampler = sampler_for(m.mr);
+        let normal_view = view_for(m.normal, false);
+        let normal_sampler = sampler_for(m.normal);
+        let (page_view, page_table) = page_atlas
+            .map_or((&self.white, &self.empty_page_table), |(atlas, _)| {
+                (&atlas.view, &atlas.table)
             });
-            entries.push(BindGroupEntry {
-                binding: 4 + i as u32,
-                resource: BindingResource::Sampler(sampler),
-            });
-        }
+        let entries = [
+            BindGroupEntry {
+                binding: 0,
+                resource: u.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(base_view),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::TextureView(mr_view),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(normal_view),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::Sampler(base_sampler),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: BindingResource::Sampler(mr_sampler),
+            },
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::Sampler(normal_sampler),
+            },
+            BindGroupEntry {
+                binding: 7,
+                resource: BindingResource::TextureView(page_view),
+            },
+            BindGroupEntry {
+                binding: 8,
+                resource: page_table.as_entire_binding(),
+            },
+        ];
+        let bind = self.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Material"),
+            layout: &self.mats,
+            entries: &entries,
+        });
+        let target_source = (m.unlit && !m.blend && m.cutoff < 0.).then(|| MaterialTargetSource {
+            params: u,
+            mr_view: mr_view.clone(),
+            mr_sampler: mr_sampler.clone(),
+            normal_view: normal_view.clone(),
+            normal_sampler: normal_sampler.clone(),
+            paged: page_atlas.is_some(),
+        });
         SurfaceMaterial {
-            bind: self.device.create_bind_group(&BindGroupDescriptor {
-                label: Some("Material"),
-                layout: &self.mats,
-                entries: &entries,
-            }),
+            opaque_depth: !m.blend && m.cutoff < 0. && !m.contact_cutout,
+            bind,
             mode: 2 * (m.blend as usize) + m.double_sided as usize,
+            target_source,
         }
     }
     pub fn install_glb(&mut self, key: &str, bytes: &[u8]) -> Result<(), String> {
@@ -735,67 +967,301 @@ impl Renderer {
         bytes: &[u8],
         ktx2_by_image: Option<&HashMap<usize, &[(compressed_texture::CompressedFormat, &[u8])]>>,
     ) -> Result<(), String> {
-        let mut marked=Vec::new();
-        let asset = Asset::load_marked(bytes,&mut marked)?;
-        let rigid_bounds=rigid_bounds::Bounds::build(&asset,&marked);
-        let mut image_usage = HashMap::<(usize, bool), bool>::new();
-        let mut samplers = HashMap::new();
-        for m in &asset.materials {
-            for (map, srgb) in [(m.base, true), (m.mr, false), (m.normal, false)] {
-                if let Some(map) = map {
-                    *image_usage.entry((map.image, srgb)).or_default() |= map.sampling.use_mips;
-                    samplers
-                        .entry(map.sampling)
-                        .or_insert_with(|| map.sampling.create(&self.device));
+        self.install_glb_inner(key, bytes, ktx2_by_image, None)
+    }
+    pub fn install_virtual_scene(
+        &mut self,
+        key: &str,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        side: u32,
+        materials: &[u32],
+    ) -> Result<(), String> {
+        self.install_glb_inner(key, bytes, None, Some((width, height, side, materials)))
+    }
+    pub fn install_decoded_virtual_scene(
+        &mut self,
+        key: &str,
+        decoded: DecodedScene,
+        width: u32,
+        height: u32,
+        side: u32,
+        materials: &[u32],
+    ) -> Result<(), String> {
+        self.install_decoded(key, decoded, None, Some((width, height, side, materials)))
+    }
+    fn install_glb_inner(
+        &mut self,
+        key: &str,
+        bytes: &[u8],
+        ktx2_by_image: Option<&HashMap<usize, &[(compressed_texture::CompressedFormat, &[u8])]>>,
+        virtual_atlas: Option<(u32, u32, u32, &[u32])>,
+    ) -> Result<(), String> {
+        self.install_decoded(key, DecodedScene::decode(bytes)?, ktx2_by_image, virtual_atlas)
+    }
+    fn install_decoded(
+        &mut self,
+        key: &str,
+        decoded: DecodedScene,
+        ktx2_by_image: Option<&HashMap<usize, &[(compressed_texture::CompressedFormat, &[u8])]>>,
+        virtual_atlas: Option<(u32, u32, u32, &[u32])>,
+    ) -> Result<(), String> {
+        let mut upload = scene_upload::GpuUpload::new(decoded, self, virtual_atlas)?;
+        upload.textures(self, ktx2_by_image, usize::MAX)?;
+        upload.materials(self);
+        upload.geometry(self, usize::MAX);
+        upload.commit(self, key);
+        Ok(())
+    }
+    pub fn write_texture_page(
+        &mut self,
+        key: &str,
+        page: u32,
+        slot: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        let atlas = self
+            .models
+            .get_mut(key)
+            .ok_or_else(|| format!("Virtual scene is not loaded: {key}"))?
+            .atlas
+            .as_mut()
+            .ok_or_else(|| format!("Model has no page atlas: {key}"))?;
+        atlas.write(&self.queue, page, slot, rgba)
+    }
+    pub fn remove_texture_page(&mut self, key: &str, page: u32, slot: u32) {
+        if let Some(atlas) = self.models.get_mut(key).and_then(|m| m.atlas.as_mut()) {
+            atlas.remove(&self.queue, page, slot);
+        }
+    }
+    pub fn install_geometry_page(
+        &mut self,
+        key: &str,
+        first: u32,
+        count: u32,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let model = self
+            .models
+            .get_mut(key)
+            .ok_or_else(|| format!("Virtual scene is not loaded: {key}"))?;
+        if model.atlas.is_none() {
+            return Err(format!("Model is not a virtual scene: {key}"));
+        }
+        if model
+            .skeleton
+            .as_ref()
+            .is_none_or(|sk| !sk.skins.is_empty() || sk.nodes.iter().any(|n| n.skin.is_some()))
+        {
+            return Err(format!("Geometry paging requires a rigid virtual model: {key}"));
+        }
+        if count == 0 {
+            return Err("Geometry page count must be non-zero".into());
+        }
+        let first = first as usize;
+        let count = count as usize;
+        let end = first
+            .checked_add(count)
+            .ok_or_else(|| "Geometry page range overflow".to_string())?;
+        if end > model.meshes.len() {
+            return Err(format!(
+                "Geometry page range {first}..{end} exceeds {} meshes",
+                model.meshes.len()
+            ));
+        }
+        for (&saved_first, saved_meshes) in &model.saved_pages {
+            let saved_end = saved_first + saved_meshes.len();
+            if first < saved_end && saved_first < end {
+                return Err(format!(
+                    "Geometry page range {first}..{end} overlaps installed page {saved_first}..{saved_end}"
+                ));
+            }
+        }
+        let materials: Vec<usize> = model.meshes[first..end].iter().map(|m| m.mat).collect();
+        let primitives = mesh_page::decode(data, &materials)?;
+        let sk = model.skeleton.as_ref().unwrap();
+        // Never replace only a subset of a depth batch. Pages from the packer
+        // span exactly one complete root mesh, with one draw per material.
+        if !sk.roots_meshes.iter().any(|ids| ids.first() == Some(&first) && ids.len() == count) {
+            return Err("Geometry page must cover one complete mesh".into());
+        }
+        let mut replacement = upload_group(&self.device, primitives, &model.mats,
+            &[(0..count).collect()], true);
+        for (dst, src) in model.meshes[first..end].iter_mut().zip(&mut replacement) {
+            std::mem::swap(dst, src);
+        }
+        model.saved_pages.insert(first, replacement);
+        Ok(())
+    }
+    pub fn remove_geometry_page(&mut self, key: &str, first: u32) {
+        if let Some(model) = self.models.get_mut(key) {
+            let start = first as usize;
+            if let Some(coarse) = model.saved_pages.remove(&start) {
+                for (dst, src) in model.meshes[start..start + coarse.len()]
+                    .iter_mut()
+                    .zip(coarse)
+                {
+                    *dst = src;
                 }
             }
         }
-        let mut texture_bytes = 0;
-        let mut textures = HashMap::new();
-        for ((index, srgb), mips) in image_usage {
-            let image = &asset.images[index];
-            let variants = ktx2_by_image.and_then(|m| m.get(&index).copied());
-            let (view, bytes) = texture::upload_material_image(
-                &self.device,
-                &self.queue,
-                image,
-                srgb,
-                mips,
-                variants,
-            )?;
-            textures.insert((index, srgb), view);
-            texture_bytes += bytes;
+    }
+    fn validate_render_target_model(&self, key: &str) -> Result<usize, String> {
+        if key.is_empty() || key == "box" || key == "sphere" || key == "none" {
+            return Err(format!("Render target must be an installed GLB mesh: {key}"));
         }
-        let mats = asset
-            .materials
-            .into_iter()
-            .map(|m| self.make_material(m, &textures, &samplers))
-            .collect();
-        let meshes: Vec<Mesh> = asset
-            .primitives
-            .into_iter()
-            .map(|p| upload(&self.device, p))
-            .collect();
-        self.crowd.invalidate(key);
-        self.asset_input_total += bytes.len() as u64;
-        self.asset_geometry_texture_total += texture_bytes
-            + meshes.iter().map(|m| m.v.size() + m.i.size()).sum::<u64>();
-        self.models.insert(
-            key.into(),
-            Model {
-                cost_slot: usize::MAX,
-                rigid_bounds,
-                texture_bytes,
-                meshes,
-                mats,
-                skeleton: Some(asset.skeleton),
-            },
-        );
+        let model = self
+            .models
+            .get(key)
+            .ok_or_else(|| format!("Render target GLB is not loaded: {key}"))?;
+        if model.skeleton.is_none() {
+            return Err(format!("Render target must be an installed GLB mesh: {key}"));
+        }
+        if model.meshes.is_empty() {
+            return Err(format!("Render target GLB has no meshes: {key}"));
+        }
+        let mat_index = model.meshes[0].mat;
+        if model.meshes.iter().any(|m| m.mat != mat_index) {
+            return Err(format!(
+                "Render target GLB must use a single material: {key}"
+            ));
+        }
+        let mat = model
+            .mats
+            .get(mat_index)
+            .ok_or_else(|| format!("Render target material is missing: {key}"))?;
+        if mat.mode >= 2 || mat.target_source.is_none() {
+            return Err(format!(
+                "Render target GLB material must be opaque and unlit: {key}"
+            ));
+        }
+        Ok(mat_index)
+    }
+    fn bind_model_base_view(
+        &mut self,
+        key: &str,
+        mat_index: usize,
+        base_view: &TextureView,
+    ) -> Result<(), String> {
+        let model = self
+            .models
+            .get_mut(key)
+            .ok_or_else(|| format!("Render target model is not loaded: {key}"))?;
+        let atlas = model.atlas.as_ref();
+        let mat = model
+            .mats
+            .get_mut(mat_index)
+            .ok_or_else(|| format!("Render target material is missing: {key}"))?;
+        let source = mat
+            .target_source
+            .as_ref()
+            .ok_or_else(|| format!("Render target material must be opaque unlit: {key}"))?;
+        let (page_view, page_table) = if source.paged {
+            atlas.map_or((&self.white, &self.empty_page_table), |a| {
+                (&a.view, &a.table)
+            })
+        } else {
+            (&self.white, &self.empty_page_table)
+        };
+        mat.bind = self.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Material (render target)"),
+            layout: &self.mats,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: source.params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(base_view),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&source.mr_view),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&source.normal_view),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(&self.target_sampler),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Sampler(&source.mr_sampler),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::Sampler(&source.normal_sampler),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::TextureView(page_view),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: page_table.as_entire_binding(),
+                },
+            ],
+        });
         Ok(())
+    }
+    /// Render a separate frame into a reused offscreen [`view_target::ViewTarget`] bound to an
+    /// installed single-material opaque unlit GLB mesh's base-color texture slot (authored UVs,
+    /// no CPU readback). Call before normal presentation.
+    pub fn render_to_asset(
+        &mut self,
+        key: &str,
+        width: u32,
+        height: u32,
+        frame: &Frame,
+        time: f32,
+    ) -> Result<(), String> {
+        let mat_index = self.validate_render_target_model(key)?;
+        if frame_references_key(frame, key) {
+            return Err(format!("Cannot render asset target into itself: {key}"));
+        }
+        if width == 0 || height == 0 {
+            return Err(view_target::Error::InvalidSize.to_string());
+        }
+        let mut entry = match self.view_targets.remove(key) {
+            Some(entry) => entry,
+            None => AssetTarget {
+                target: view_target::ViewTarget::create(self, width, height)
+                    .map_err(|e| e.to_string())?,
+                bound: false,
+                mat_index,
+            },
+        };
+        let old_size = entry.target.size();
+        if let Err(err) = entry.target.resize(self, width, height) {
+            self.view_targets.insert(key.into(), entry);
+            return Err(err.to_string());
+        }
+        if entry.target.size() != old_size || entry.mat_index != mat_index {
+            entry.mat_index = mat_index;
+            entry.bound = false;
+        }
+        if !entry.bound {
+            if let Err(err) = self.bind_model_base_view(key, entry.mat_index, entry.target.view()) {
+                self.view_targets.insert(key.into(), entry);
+                return Err(err);
+            }
+            entry.bound = true;
+        }
+        let result = entry
+            .target
+            .render_linear(self, frame, time)
+            .map_err(|e| e.to_string());
+        self.view_targets.insert(key.into(), entry);
+        result
     }
     pub fn unload_glb(&mut self, key: &str) {
         if key != "box" && key != "sphere" {
             self.crowd.invalidate(key);
+            self.view_targets.remove(key);
             self.models.remove(key);
         }
     }
@@ -804,11 +1270,9 @@ impl Renderer {
     pub fn resource_stats(&self) -> serde_json::Value {
         let mut assets = std::collections::BTreeMap::new();
         for (key, model) in &self.models {
-            let vertices: u64 = model.meshes.iter().map(|m| m.v.size()).sum();
-            let indices: u64 = model.meshes.iter().map(|m| m.i.size()).sum();
             assets.insert(key, serde_json::json!({
                 "frame":self.costs.get(model.cost_slot).unwrap_or(&ModelCost::default()),
-                "vertexBytes": vertices, "indexBytes": indices, "materialTextureBytes": model.texture_bytes,
+                "vertexBytes": model.vertex_bytes(), "indexBytes": model.index_bytes(), "materialTextureBytes": model.material_texture_bytes(),
                 "meshes":model.meshes.len(),"materials":model.mats.len(),
                 "triangles":model.meshes.iter().map(|m|u64::from(m.n)/3).sum::<u64>(),
                 "skinJoints":model.skeleton.as_ref().map_or(0,|s|s.skins.iter().map(|skin|skin.joints.len()).sum::<usize>()),
@@ -830,15 +1294,15 @@ impl Renderer {
     }
     /// API-requested buffer bytes and texture payloads; process and driver overhead are separate.
     pub fn stats(&self) -> serde_json::Value {
-        let meshes = self.models.values().flat_map(|m| &m.meshes);
-        let vb: u64 = meshes.clone().map(|m| m.v.size()).sum();
-        let ib: u64 = meshes.clone().map(|m| m.i.size()).sum();
-        let textures: u64 = 4 + self.models.values().map(|m| m.texture_bytes).sum::<u64>();
+        let mesh_count: usize = self.models.values().map(|m| m.meshes.len()).sum();
+        let vb: u64 = self.models.values().map(Model::vertex_bytes).sum();
+        let ib: u64 = self.models.values().map(Model::index_bytes).sum();
+        let textures: u64 = 4 + self.models.values().map(Model::material_texture_bytes).sum::<u64>();
         serde_json::json!({"backend":self.backend,"width":self.width,"height":self.height,
             "samples":self.samples,"extraAttachmentBytesEstimate":if self.samples>1 {self.width as u64*self.height as u64*4*(2*self.samples as u64-1)}else{0},
             "reflectionBytes":self.shadow.cube.bytes(),"reflectionActive":self.shadow.cube.first.source.is_some(),"reflectionCount":usize::from(self.shadow.cube.first.source.is_some())+usize::from(self.shadow.cube.second.is_some()),"lightmapCount":self.lightmap.len(),"lightmapTexels":self.lightmap.iter().map(|m|m.pixels.len()).sum::<usize>(),"lightmapUniformCapacityBytes":lighting::LIGHTMAP_BYTES,
             "physicsDebugLines":self.debug_lines.len(), "assetInputBytesTotal":self.asset_input_total, "assetGeometryTextureBytesTotal":self.asset_geometry_texture_total,
-            "modelCount":self.models.len(),"meshCount":meshes.count(),"vertexBytes":vb,"indexBytes":ib,
+            "modelCount":self.models.len(),"meshCount":mesh_count,"vertexBytes":vb,"indexBytes":ib,
             "materialTextureBytes":textures,"instanceBufferBytes":self.instances.size(),"instanceUploadBytes":self.upload_bytes,"incrementalUploads":self.incremental_uploads,"skinUniformBytes":self.palettes.len()*4096,
             "appliedReaches":self.reaches.applied,"skippedReaches":self.reaches.skipped,
             "approachSamples":self.crowd.approach_samples,"contactSamples":self.crowd.contact_samples,"sampledActors":self.crowd.sampled,"reusedActors":self.crowd.reused,
@@ -880,8 +1344,7 @@ impl Renderer {
         self.format
     }
     pub fn resize(&mut self, w: u32, h: u32) {
-        let lim = self.device.limits().max_texture_dimension_2d;
-        let (w, h) = (w.clamp(1, lim), h.clamp(1, lim));
+        let (w, h) = engine_embedded::gpu::surface_extent(w, h, self.surface_cap);
         if (w, h) != (self.width, self.height) {
             self.depth = attachment(&self.device,w,h,TextureFormat::Depth24Plus,self.samples);
             self.multisampled=(self.samples>1).then(||attachment(&self.device,w,h,self.format,self.samples));
@@ -890,19 +1353,15 @@ impl Renderer {
         }
     }
     pub fn configure(&self, surface: &Surface<'_>) {
-        surface.configure(
-            &self.device,
-            &SurfaceConfiguration {
-                usage: TextureUsages::RENDER_ATTACHMENT,
-                format: self.format,
-                width: self.width,
-                height: self.height,
-                present_mode: PresentMode::Fifo,
-                desired_maximum_frame_latency: 2,
-                alpha_mode: CompositeAlphaMode::Auto,
-                view_formats: vec![],
-            },
-        )
+        self.configure_display(surface, [self.width, self.height]);
+    }
+    /// Configure the physical output independently of the scene viewport.
+    pub fn configure_display(&self, surface: &Surface<'_>, [width, height]: [u32; 2]) {
+        let config = engine_embedded::gpu::surface_config(
+            self.format, width, height, self.surface_cap,
+            CompositeAlphaMode::Auto,
+        );
+        surface.configure(&self.device, &config)
     }
     pub fn render_surface(
         &mut self,
@@ -920,11 +1379,25 @@ impl Renderer {
         time: f32,
         overlay: impl FnOnce(&Self, &TextureView) -> Result<(), String>,
     ) -> Result<(), String> {
-        let Some(output) = engine_embedded::gpu::acquire(s, || self.configure(s))? else {
+        self.render_display(s, [self.width, self.height], frame, time, overlay)
+    }
+    /// Resolve the scene at viewport resolution, then paint the overlay at display resolution.
+    pub fn render_display(
+        &mut self,
+        s: &Surface<'_>,
+        display: [u32; 2],
+        frame: &Frame,
+        time: f32,
+        overlay: impl FnOnce(&Self, &TextureView) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let display = engine_embedded::gpu::surface_extent(
+            display[0], display[1], self.surface_cap,
+        ).into();
+        let Some(output) = engine_embedded::gpu::acquire(s, || self.configure_display(s, display))? else {
             return Ok(());
         };
         let view = output.texture.create_view(&Default::default());
-        self.draw(&view, frame, time)?;
+        self.draw_display(&view, frame, time, display)?;
         overlay(self, &view)?;
         output.present();
         Ok(())
@@ -937,8 +1410,33 @@ impl Renderer {
     pub fn set_crowd_groups(&mut self, actors:HashMap<String,bool>, groups:HashMap<String,String>,profile:PoseProfile)->Result<(),String>{
         self.crowd.configure_groups(actors,groups,profile)
     }
+    /// Optional shoulder for display output with environment lighting.
+    /// A non-positive threshold disables compression. HDR targets stay linear.
+    pub fn set_highlight_knee(&mut self, threshold: f32) {
+        self.highlight_knee = if threshold > 0. && threshold < 1. { threshold } else { 0. };
+    }
     pub fn set_reflections(&mut self, enabled: bool) {
+        self.probes_dirty |= self.reflections != enabled;
         self.reflections = enabled;
+    }
+    /// Install up to two static probes for all passes. An empty set restores
+    /// frame-controlled reflections. Invalid replacements leave the previous set intact.
+    pub fn set_reflection_probes(
+        &mut self, probes: Vec<ReflectionProbe>, roughness_limit: f32,
+    ) -> Result<(), String> {
+        if !(0.0..=1.0).contains(&roughness_limit) {
+            return Err("Invalid reflection roughness limit".into());
+        }
+        if probes.len() > 2 {
+            return Err("At most two reflection probes".into());
+        }
+        for probe in &probes {
+            probe.validate()?;
+        }
+        self.probe_roughness_limit = if probes.is_empty() { 1. } else { roughness_limit };
+        self.installed_probes = probes;
+        self.probes_dirty = true;
+        Ok(())
     }
     /// Select one of the four point lights by index. Its six faces share the
     /// existing depth atlas with the sun when frame shadows are enabled.
@@ -966,6 +1464,16 @@ impl Renderer {
         }
     }
     pub fn set_lightmap_enabled(&mut self,enabled:bool){self.lightmap_enabled=enabled;}
+    /// Up to eight oriented boxes `[x,y,z,halfHeight, rightX,rightZ,halfWidth,halfLength]`.
+    /// `right` is a unit XZ vector. An empty slice clears. Invalid input leaves the previous set.
+    pub fn set_contact_cutouts(&mut self, boxes: &[f32]) -> Result<(), String> {
+        self.contact_cutouts = lighting::pack_contact_cutouts(boxes)?;
+        Ok(())
+    }
+    fn write_contact_cutouts(boxes: &[f32; lighting::CONTACT_CUTOUT_UNIFORM_FLOATS], globals: &mut [f32]) {
+        let start = globals.len() - lighting::CONTACT_CUTOUT_UNIFORM_FLOATS;
+        globals[start..].copy_from_slice(boxes);
+    }
     /// Opt-in mask of which direct lamps illuminate a frame entity (bits [`DIRECT_LIGHT_RECEIVER_*`]).
     /// Indirect / ambient and cast shadows for other objects are unchanged.
     pub fn set_direct_light_receiver_mask(
@@ -1140,9 +1648,7 @@ impl Renderer {
                     + matrix.z_axis.truncate().abs())
                     * mesh.radius;
                 let visible = palette != 0
-                    || planes
-                        .iter()
-                        .all(|p| p.dot(center.extend(1.)) + p.truncate().abs().dot(spread) >= 0.);
+                    || mesh_bounds::visible(&planes, matrix, mesh.center, mesh.half);
                 if !visible && !(self.shadow.enabled && casts_shadow) {
                     return;
                 }
@@ -1150,6 +1656,13 @@ impl Renderer {
                     let (min,max)=bounds.unwrap_or((center-spread,center+spread));
                     lo = lo.min(min);
                     hi = hi.max(max);
+                }
+                // A hidden member still contributes to the atlas bounds above.
+                // The batch leader already submits its geometry in every tile.
+                if !visible && palette == 0 && model.original_indices
+                    && matches!(mesh.depth, Depth::Member)
+                {
+                    return;
                 }
                 forward_entity |= visible;
                 shadow_entity |= self.shadow.enabled && casts_shadow && model.mats[mesh.mat].mode < 2;
@@ -1191,6 +1704,9 @@ impl Renderer {
                 };
                 self.points.record(&e.id, world, Some((poses, &sk.order)));
                 for &i in &sk.order {
+                    if let Some(Some(cluster)) = model.clusters.get(i) {
+                        if !cluster.visible(world,eye,proj,self.height) {continue;}
+                    }
                     let node = sk.nodes[i];
                     if let Some(mi) = node.mesh {
                         let pose = poses[i];
@@ -1233,10 +1749,18 @@ impl Renderer {
             cost.shadow.entities+=usize::from(shadow_entity);
         }
         self.crowd.finish();
-        let reflection = frame.lighting.environment.as_ref()
-            .filter(|_| self.reflections)
-            .map(|e| e.probes()).unwrap_or_default();
-        self.shadow.reflection(&self.device, &self.queue, reflection)?;
+        // Do not compare megabytes of immutable cube data on every frame or mirror pass.
+        if self.installed_probes.is_empty() || self.probes_dirty {
+            let probes = if !self.reflections {
+                &[][..]
+            } else if !self.installed_probes.is_empty() {
+                self.installed_probes.as_slice()
+            } else {
+                frame.lighting.environment.as_ref().map(|e| e.probes()).unwrap_or_default()
+            };
+            self.shadow.reflection(&self.device, &self.queue, probes)?;
+            self.probes_dirty = false;
+        }
         if self.lightmap.as_slice()!=map {
             let data=lighting::lightmap_data(map)?;
             self.queue.write_buffer(&self.shadow.lightmaps,0,bytemuck::cast_slice(&data));
@@ -1270,19 +1794,32 @@ impl Renderer {
         } else {
             0
         };
+        let manual_gamma = !self.format.is_srgb() && !self.linear_output;
         let mut globals = frame
             .lighting
-            .globals(clip, eye, !self.format.is_srgb(), &shadow_views);
+            .globals(clip, eye, manual_gamma, &shadow_views);
         if let Some(env) = &frame.lighting.environment {
-            let offset = globals.len() - engine_embedded::environment::UNIFORM_FLOATS;
+            let offset = globals.len()
+                - lighting::CONTACT_CUTOUT_UNIFORM_FLOATS
+                - engine_embedded::environment::UNIFORM_FLOATS;
+            // Eye.xyz is the world camera position. The fourth component
+            // defaults to one, matching legacy full-range cube sampling.
+            globals[19] = self.probe_roughness_limit;
             let block = &mut globals[offset..];
             block[3] = self.exposure.update(time, block[3].log2(), env.adaptation_seconds);
-            env.write_contacts(block, |id| {
-                frame.entities.iter().find(|e| e.visible && e.id == id).map(|e| e.position)
-            });
+            if !self.linear_output {
+                block[11] = self.highlight_knee;
+            }
+            env.write_contacts(
+                &mut block[..engine_embedded::environment::UNIFORM_FLOATS],
+                |id| {
+                    frame.entities.iter().find(|e| e.visible && e.id == id).map(|e| e.position)
+                },
+            );
         } else {
             self.exposure = Default::default();
         }
+        Self::write_contact_cutouts(&self.contact_cutouts, &mut globals);
         self.queue
             .write_buffer(&self.camera.0, 0, bytemuck::cast_slice(&globals));
         let key = |d: &Draw| {
@@ -1313,10 +1850,7 @@ impl Renderer {
         self.instance_cache.truncate(draws.len());
         // Track the sorted GPU slots so a visibility or transparency reorder also invalidates them.
         // Coalesce short gaps and cap queue submissions for heavily fragmented updates.
-        let mut ranges = [(0usize, 0usize); 8];
-        let mut count = 0;
-        let mut first = draws.len();
-        let mut end = 0;
+        let mut dirty = engine_embedded::gpu::DirtySpans::<8>::new(8);
         for (slot, draw) in draws.iter().enumerate() {
             if self.incremental_uploads && self.instance_cache.get(slot).is_some_and(|prior|
                 prior.model == draw.matrix.to_cols_array_2d() && prior.color == draw.color && prior.norm[0][3]==draw.atlas && prior.norm[1][3]==draw.direct_light_mask
@@ -1332,20 +1866,10 @@ impl Renderer {
             } else {
                 self.instance_cache[slot] = instance;
             }
-            if end > first && slot - end >= 8 && count < ranges.len() - 1 {
-                ranges[count] = (first, end);
-                count += 1;
-                first = slot;
-            }
-            first = first.min(slot);
-            end = slot + 1;
+            dirty.mark(slot);
         }
         self.upload_bytes = 0;
-        if first < end {
-            ranges[count] = (first, end);
-            count += 1;
-        }
-        for &(first, end) in &ranges[..count] {
+        for (first, end) in dirty.iter() {
             let bytes = bytemuck::cast_slice(&self.instance_cache[first..end]);
             self.queue.write_buffer(&self.instances, (first * size_of::<InstanceData>()) as u64, bytes);
             self.upload_bytes += bytes.len();
@@ -1396,8 +1920,13 @@ impl Renderer {
 
             let side = cascades::SHADOW_MAP_SIDE as f32;
             let tile = side * cascades::TILE_WIDTH;
-            let mut draw_tile = |(buffer, bind): &(Buffer, BindGroup), light_vp, x, y, width, height, cull: bool| {
-                let shadow_globals = frame.lighting.globals(light_vp, eye, false, &shadow_views);
+            enum Tile { Near, Far, Point }
+            let (caster_planes, count) = mesh_bounds::caster_planes(planes, shadow_views.far, tile);
+            let caster_planes = &caster_planes[..count];
+            let mut opaque_pass = false;
+            let mut draw_tile = |(buffer, bind): &(Buffer, BindGroup), light_vp, x, y, width, height, kind: Tile| {
+                let mut shadow_globals = frame.lighting.globals(light_vp, eye, false, &shadow_views);
+                Self::write_contact_cutouts(&self.contact_cutouts, &mut shadow_globals);
                 self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&shadow_globals));
                 pass.set_bind_group(0, bind, &[]);
                 pass.set_viewport(x, y, width, height, 0., 1.);
@@ -1411,18 +1940,44 @@ impl Renderer {
                     }
                     if k.0 < 2 && d.casts_shadow {
                         let mesh = &d.model.meshes[d.mesh];
-                        // Instance groups share a draw. Discard only if all rigid
-                        // casters miss this tile, never on camera visibility.
-                        if cull && d.palette == 0 && !draws[start..end].iter().any(|item| {
-                            cascades::intersects_tile(light_vp * item.matrix, mesh.center, mesh.radius)
+                        // A whole rigid mesh contributes one depth draw for all
+                        // opaque parts. Alpha-tested, skinned and alternate index
+                        // geometry retain their actual texture and topology.
+                        let depth = if d.palette == 0 && d.model.original_indices {
+                            &mesh.depth
+                        } else {
+                            &Depth::Single
+                        };
+                        let (center, half) = match depth {
+                            Depth::Member => { start = end; continue; }
+                            Depth::Batch(b) => (b.center, b.half),
+                            Depth::Single => (mesh.center, mesh.half),
+                        };
+                        // Point-light faces have a perspective projection. For the
+                        // sun, cull the near tile and off-screen far casters only.
+                        if d.palette == 0 && !matches!(kind, Tile::Point) && !draws[start..end].iter().any(|item| {
+                            if matches!(kind, Tile::Near) {
+                                mesh_bounds::in_tile(light_vp * item.matrix, center, half)
+                            } else {
+                                item.visible || mesh_bounds::visible(caster_planes, item.matrix, center, half)
+                            }
                         }) {
                             start = end;
                             continue;
                         }
-                        let mat = &d.model.mats[mesh.mat];
-                        pass.set_bind_group(1, &mat.bind, &[]);
-                        pass.set_bind_group(2, &self.palettes[d.palette].1, &[]);
-                        pass.set_vertex_buffer(0, mesh.v.slice(..));
+                        let compact = matches!(depth, Depth::Batch(_));
+                        if compact != opaque_pass {
+                            opaque_pass = compact;
+                            pass.set_pipeline(if compact { &self.shadow.opaque_pipeline } else { &self.shadow.pipeline });
+                        }
+                        let (vertices, indices, fmt, n) = if let Depth::Batch(b) = depth {
+                            (&b.v, &b.i, IndexFormat::Uint32, b.n)
+                        } else {
+                            pass.set_bind_group(1, &d.model.mats[mesh.mat].bind, &[]);
+                            pass.set_bind_group(2, &self.palettes[d.palette].1, &[]);
+                            (&mesh.v, &mesh.i, mesh.fmt, mesh.n)
+                        };
+                        pass.set_vertex_buffer(0, vertices.slice(..));
                         pass.set_vertex_buffer(
                             1,
                             self.instances.slice(
@@ -1430,28 +1985,28 @@ impl Renderer {
                                     ..(end * size_of::<InstanceData>()) as u64,
                             ),
                         );
-                        pass.set_index_buffer(mesh.i.slice(..), mesh.fmt);
-                        pass.draw_indexed(0..mesh.n, 0, 0..(end - start) as u32);
-                        self.costs[d.model.cost_slot].shadow.submit(mesh.n, end - start);
+                        pass.set_index_buffer(indices.slice(..), fmt);
+                        pass.draw_indexed(0..n, 0, 0..(end - start) as u32);
+                        self.costs[d.model.cost_slot].shadow.submit(n, end - start);
                         self.last_draws += 1;
-                        self.last_triangles += (mesh.n as u64 / 3) * (end - start) as u64;
+                        self.last_triangles += (n as u64 / 3) * (end - start) as u64;
                     }
                     start = end;
                 }
             };
             let sun_height = if local_views.is_some() { side * 0.5 } else { side };
             if let Some(near) = &self.near_shadow_globals {
-                draw_tile(near, shadow_views.near, 0., 0., tile, sun_height, true);
-                draw_tile(&self.shadow.globals, shadow_views.far, tile, 0., tile, sun_height, false);
+                draw_tile(near, shadow_views.near, 0., 0., tile, sun_height, Tile::Near);
+                draw_tile(&self.shadow.globals, shadow_views.far, tile, 0., tile, sun_height, Tile::Far);
             } else {
-                draw_tile(&self.shadow.globals, shadow_views.far, 0., 0., side, sun_height, false);
+                draw_tile(&self.shadow.globals, shadow_views.far, 0., 0., side, sun_height, Tile::Far);
             }
             if let (Some(views), Some(bindings)) = (local_views, &self.local_shadow_globals) {
                 let face = side * 0.25;
                 for (i, (view, binding)) in views.into_iter().zip(bindings).enumerate() {
                     let x = (i % 4) as f32 * face;
                     let y = sun_height + (i / 4) as f32 * face;
-                    draw_tile(binding, view, x, y, face, face, false);
+                    draw_tile(binding, view, x, y, face, face, Tile::Point);
                 }
             }
         }
@@ -1531,3 +2086,276 @@ impl Renderer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod render_to_asset_tests {
+    use super::*;
+
+    fn entity(asset: Option<&str>, shape: Option<&str>, visible: bool) -> Entity {
+        Entity {
+            id: "e".into(),
+            lod: None,
+            shape: shape.map(Into::into),
+            asset: asset.map(Into::into),
+            position: [0.; 3],
+            scale: [1.; 3],
+            rotation: [0., 0., 0., 1.],
+            color: [1.; 4],
+            visible,
+            animation: None,
+            animation_layers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn frame_references_key_checks_only_visible_effective_keys() {
+        let frame = Frame {
+            entities: vec![
+                entity(Some("mirror"), None, false),
+                entity(Some("other"), None, true),
+            ],
+            ..Frame::default()
+        };
+        assert!(!frame_references_key(&frame, "mirror"));
+        assert!(frame_references_key(&frame, "other"));
+
+        let self_draw = Frame {
+            entities: vec![entity(Some("mirror"), None, true)],
+            ..Frame::default()
+        };
+        assert!(frame_references_key(&self_draw, "mirror"));
+
+        let default_box = Frame {
+            entities: vec![entity(None, None, true)],
+            ..Frame::default()
+        };
+        assert!(frame_references_key(&default_box, "box"));
+        assert!(!frame_references_key(&default_box, "mirror"));
+    }
+
+    fn assert_send<T: Send>() {}
+
+    #[test]
+    fn decoded_scene_is_send_and_decode_rejects_invalid_bytes() {
+        assert_send::<DecodedScene>();
+        assert!(DecodedScene::decode(b"not-a-glb").is_err());
+    }
+
+    #[test]
+    fn clear_color_matches_format_and_linear_override() {
+        let srgb_normal = clear_color_for(TextureFormat::Rgba8UnormSrgb, false);
+        let srgb_linear = clear_color_for(TextureFormat::Rgba8UnormSrgb, true);
+        assert_eq!(srgb_normal.r, LINEAR_CLEAR_RGB[0]);
+        assert_eq!(srgb_linear.r, LINEAR_CLEAR_RGB[0]);
+
+        let unorm_normal = clear_color_for(TextureFormat::Rgba8Unorm, false);
+        let unorm_linear = clear_color_for(TextureFormat::Rgba8Unorm, true);
+        assert!(unorm_normal.r > LINEAR_CLEAR_RGB[0]);
+        assert_eq!(unorm_linear.r, LINEAR_CLEAR_RGB[0]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn build_quad_glb(unlit: bool, alpha_mode: &str, multi_material: bool) -> Vec<u8> {
+        let mut bin = Vec::new();
+        let positions: [[f32; 3]; 3] = [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]];
+        let normals: [[f32; 3]; 3] = [[0., 0., 1.]; 3];
+        let uvs: [[f32; 2]; 3] = [[0., 1.], [1., 1.], [0.5, 0.]];
+        let indices: [u16; 3] = [0, 1, 2];
+        bin.extend_from_slice(bytemuck::cast_slice(&positions));
+        bin.extend_from_slice(bytemuck::cast_slice(&normals));
+        bin.extend_from_slice(bytemuck::cast_slice(&uvs));
+        bin.extend_from_slice(bytemuck::cast_slice(&indices));
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let mut mat0 = serde_json::json!({
+            "alphaMode": alpha_mode,
+            "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0] }
+        });
+        if alpha_mode == "MASK" {
+            mat0["alphaCutoff"] = serde_json::json!(0.5);
+        }
+        if unlit {
+            mat0["extensions"] = serde_json::json!({ "KHR_materials_unlit": {} });
+        }
+        let mut materials = vec![mat0];
+        let mut primitives = vec![serde_json::json!({
+            "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+            "indices": 3,
+            "material": 0
+        })];
+        if multi_material {
+            let mut mat1 = serde_json::json!({
+                "alphaMode": "OPAQUE",
+                "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0] }
+            });
+            if unlit {
+                mat1["extensions"] = serde_json::json!({ "KHR_materials_unlit": {} });
+            }
+            materials.push(mat1);
+            primitives.push(serde_json::json!({
+                "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+                "indices": 3,
+                "material": 1
+            }));
+        }
+        let mut doc = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0 }],
+            "meshes": [{ "primitives": primitives }],
+            "materials": materials,
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+                { "buffer": 0, "byteOffset": 36, "byteLength": 36 },
+                { "buffer": 0, "byteOffset": 72, "byteLength": 24 },
+                { "buffer": 0, "byteOffset": 96, "byteLength": 6 }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-1.0, -1.0, 0.0], "max": [1.0, 1.0, 0.0] },
+                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2" },
+                { "bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR" }
+            ]
+        });
+        if unlit {
+            doc["extensionsUsed"] = serde_json::json!(["KHR_materials_unlit"]);
+        }
+        let mut json = serde_json::to_vec(&doc).expect("glb json");
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let total = 12 + 8 + json.len() + 8 + bin.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&0x46546C67u32.to_le_bytes());
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        out.extend_from_slice(&json);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        out.extend_from_slice(&bin);
+        out
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[ignore = "requires GPU"]
+    fn gpu_opaque_depth_merges_only_compatible_draws() {
+        let instance = Instance::new(&InstanceDescriptor {
+            backends: Backends::PRIMARY,
+            ..Default::default()
+        });
+        let mut renderer = pollster::block_on(Renderer::new(&instance, None, 64, 48)).unwrap();
+        let mut target = view_target::ViewTarget::create(&renderer, 64, 48).unwrap();
+        renderer.set_near_shadow_radius(None);
+        for mode in ["OPAQUE", "MASK"] {
+            renderer.install_glb(mode, &build_quad_glb(false, mode, true)).unwrap();
+        }
+        let mut check = |key: &str, renderer: &mut Renderer, expected: usize| {
+            let frame: Frame = serde_json::from_value(serde_json::json!({
+                "camera": {"eye":[0.,0.,5.], "target":[0.,0.,0.], "fov":45.},
+                "lighting": {"shadows":true},
+                "entities": [{"id":"fixture", "asset":key}]
+            })).unwrap();
+            target.render(renderer, &frame, 0., None, None).unwrap();
+            assert_eq!(renderer.last_draws, expected, "{key}");
+            assert_eq!(renderer.last_triangles, 4, "two forward and two shadow triangles");
+        };
+        check("OPAQUE", &mut renderer, 3);
+        check("MASK", &mut renderer, 4);
+        renderer.install_index_lod("OPAQUE", 1, &[3, 0, 2, 1, 0]).unwrap();
+        renderer.select_index_lod("OPAQUE", 1).unwrap();
+        check("OPAQUE", &mut renderer, 4);
+        renderer.select_index_lod("OPAQUE", 0).unwrap();
+        check("OPAQUE", &mut renderer, 3);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[ignore = "requires GPU"]
+    fn gpu_render_to_asset_validates_reuses_resizes_and_unloads() {
+        let instance = Instance::new(&InstanceDescriptor {
+            backends: Backends::PRIMARY,
+            ..Default::default()
+        });
+        let Ok(mut renderer) = pollster::block_on(Renderer::new(&instance, None, 64, 48)) else {
+            return;
+        };
+        let empty = Frame::default();
+
+        assert!(renderer.render_to_asset("missing", 32, 32, &empty, 0.).is_err());
+        renderer.ensure_primitive("box");
+        assert!(renderer.render_to_asset("box", 32, 32, &empty, 0.).is_err());
+
+        renderer.install_glb("lit", &build_quad_glb(false, "OPAQUE", false)).unwrap();
+        assert!(renderer.render_to_asset("lit", 32, 32, &empty, 0.).is_err());
+        renderer.install_glb("blend", &build_quad_glb(true, "BLEND", false)).unwrap();
+        assert!(renderer.render_to_asset("blend", 32, 32, &empty, 0.).is_err());
+        renderer.install_glb("mask", &build_quad_glb(true, "MASK", false)).unwrap();
+        assert!(renderer.render_to_asset("mask", 32, 32, &empty, 0.).is_err());
+        renderer.install_glb("multi", &build_quad_glb(true, "OPAQUE", true)).unwrap();
+        assert!(renderer.render_to_asset("multi", 32, 32, &empty, 0.).is_err());
+
+        let valid = build_quad_glb(true, "OPAQUE", false);
+        renderer.install_glb("mirror", &valid).unwrap();
+        let initial_bind = renderer.models["mirror"].mats[0].bind.clone();
+
+        assert!(renderer.render_to_asset("mirror", 0, 32, &empty, 0.).is_err());
+        let self_frame = Frame {
+            entities: vec![entity(Some("mirror"), None, true)],
+            ..Frame::default()
+        };
+        assert!(renderer.render_to_asset("mirror", 32, 32, &self_frame, 0.).is_err());
+        assert!(!renderer.view_targets.contains_key("mirror"));
+
+        // First render creates the target and replaces the material bind group.
+        renderer.render_to_asset("mirror", 32, 24, &empty, 0.).unwrap();
+        let bind_1 = renderer.models["mirror"].mats[0].bind.clone();
+        let tex_1 = renderer.view_targets["mirror"].target.texture().clone();
+        assert_ne!(bind_1, initial_bind);
+
+        // Same-size render reuses both the target texture and the bind group.
+        let hidden_self = Frame {
+            entities: vec![entity(Some("mirror"), None, false)],
+            ..Frame::default()
+        };
+        renderer.render_to_asset("mirror", 32, 24, &hidden_self, 0.1).unwrap();
+        assert_eq!(renderer.models["mirror"].mats[0].bind, bind_1);
+        assert_eq!(renderer.view_targets["mirror"].target.texture(), &tex_1);
+
+        // Rejected self-draw leaves target and bind group untouched.
+        assert!(renderer.render_to_asset("mirror", 32, 24, &self_frame, 0.2).is_err());
+        assert_eq!(renderer.models["mirror"].mats[0].bind, bind_1);
+        assert_eq!(renderer.view_targets["mirror"].target.texture(), &tex_1);
+
+        // Resize reallocates the target and rebuilds the bind group once.
+        renderer.render_to_asset("mirror", 48, 32, &empty, 0.3).unwrap();
+        let bind_2 = renderer.models["mirror"].mats[0].bind.clone();
+        let tex_2 = renderer.view_targets["mirror"].target.texture().clone();
+        assert_ne!(bind_2, bind_1);
+        assert_ne!(tex_2, tex_1);
+        assert_eq!(renderer.view_targets["mirror"].target.size(), (48, 32));
+
+        renderer.render_to_asset("mirror", 48, 32, &empty, 0.4).unwrap();
+        assert_eq!(renderer.models["mirror"].mats[0].bind, bind_2);
+        assert_eq!(renderer.view_targets["mirror"].target.texture(), &tex_2);
+
+        // Reinstalling the GLB drops the stale target.
+        renderer.install_glb("mirror", &valid).unwrap();
+        assert!(!renderer.view_targets.contains_key("mirror"));
+
+        // Unloading releases both the target and the model.
+        renderer.render_to_asset("mirror", 16, 16, &empty, 0.5).unwrap();
+        assert!(renderer.view_targets.contains_key("mirror"));
+        renderer.unload_glb("mirror");
+        assert!(!renderer.view_targets.contains_key("mirror"));
+        assert!(!renderer.models.contains_key("mirror"));
+    }
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "android", windows))]
+pub use engine_embedded::gpu::native_surface;

@@ -61,3 +61,26 @@ export function createFramePacer({
     },
   };
 }
+
+// Submit the initial frame on readiness. A requestAnimationFrame callback can
+// still be ahead of the very first paint, so keep nonessential work off it.
+// The scene owns subsequent frames. Returning false rejects the launch.
+export function presentFirstFrame(draw, afterPaint, {
+  page = globalThis.document, raf = globalThis.requestAnimationFrame,
+} = {}) {
+  let cancelled = false;
+  function present() {
+    if (cancelled || page?.hidden) return;
+    page?.removeEventListener("visibilitychange", present);
+    if (!draw()) return;
+    raf(() => {
+      if (!cancelled) raf(() => { if (!cancelled) afterPaint(); });
+    });
+  }
+  if (page?.hidden) page.addEventListener("visibilitychange", present);
+  else present();
+  return () => {
+    cancelled = true;
+    page?.removeEventListener("visibilitychange", present);
+  };
+}

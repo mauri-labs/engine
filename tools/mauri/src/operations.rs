@@ -80,7 +80,7 @@ fn check_source(rel: &str) -> Result<()> {
                 "src" | "tests" | "sources" | "assets" | "scenes" | "prefabs"
             )) && matches!(
                 suffix,
-                "rs" | "json" | "wgsl" | "gltf" | "forma" | "txt" | "md" | "ts" | "mjs" | "js"
+                "rs" | "json" | "wgsl" | "gltf" | "sculta" | "txt" | "md" | "ts" | "mjs" | "js"
             ))
             || matches!(rel, "main.ts" | "main.mjs"),
         "unsupported source path"
@@ -256,6 +256,7 @@ pub fn dispatch(p: &Project, name: &str, args: Value) -> Result<Value> {
     if matches!(
         name,
         "game_2d"
+            | "asset_kit"
             | "asset_pack_skinned"
             | "asset_pack_rigid"
             | "starter"
@@ -287,6 +288,7 @@ pub fn dispatch(p: &Project, name: &str, args: Value) -> Result<Value> {
                 crate::author3::call(p, name, &args)
             }
             "game_2d" => crate::raw2::run(p, &args),
+            "asset_kit" => crate::kit::run(p, &args),
             "asset_pack_skinned" | "asset_pack_rigid" => {
                 crate::outfit::pack(p, &args, name == "asset_pack_skinned")
             }

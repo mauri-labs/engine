@@ -99,7 +99,7 @@ def main():
     if not __debug__:
         raise RuntimeError('Assertions must be enabled')
     binary = Path(sys.argv[1]).resolve(strict=True)
-    groups = sys.argv[2:] or ['basic', 'project', 'content', 'import', 'scene']
+    groups = sys.argv[2:] or ['basic', 'project', 'content', 'import', 'scene', 'kit']
     passed = set()
     for group in groups:
         exercise = basic if group == 'basic' else runpy.run_path(str(QA / f'mauri_check_{group}.py'))['exercise']

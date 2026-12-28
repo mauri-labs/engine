@@ -9,3 +9,5 @@ pub mod reaction;
 
 mod crew;
 pub mod vehicle;
+
+pub mod placement;

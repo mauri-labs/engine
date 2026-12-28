@@ -10,7 +10,7 @@ pub struct PointLight {
     pub intensity: f32,
     pub range: f32,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(default)]
 pub struct Lighting {
     pub direction: [f32; 3],
@@ -152,8 +152,47 @@ impl Lighting {
             self.environment.as_ref(),
             eye.to_array(),
         ));
+        // Count vec4 plus eight oriented boxes (two vec4s each). Callers overwrite the tail.
+        data.extend([0.; CONTACT_CUTOUT_UNIFORM_FLOATS]);
         data
     }
+}
+/// Maximum oriented contact-cutout boxes stored after the environment block.
+pub const MAX_CONTACT_CUTOUTS: usize = 8;
+/// One count vec4 and two vec4s per box: `[x,y,z,halfHeight, rightX,rightZ,halfWidth,halfLength]`.
+pub const CONTACT_CUTOUT_UNIFORM_FLOATS: usize = 4 + MAX_CONTACT_CUTOUTS * 8;
+/// Pack a flat cutout list. Empty input clears. `right` must be a unit vector in XZ.
+pub fn pack_contact_cutouts(boxes: &[f32]) -> Result<[f32; CONTACT_CUTOUT_UNIFORM_FLOATS], String> {
+    if boxes.is_empty() {
+        return Ok([0.; CONTACT_CUTOUT_UNIFORM_FLOATS]);
+    }
+    if boxes.len() % 8 != 0 {
+        return Err("Contact cutouts require eight floats per box".into());
+    }
+    let count = boxes.len() / 8;
+    if count > MAX_CONTACT_CUTOUTS {
+        return Err("At most eight contact cutout boxes".into());
+    }
+    let mut packed = [0.; CONTACT_CUTOUT_UNIFORM_FLOATS];
+    packed[0] = count as f32;
+    for (i, box_) in boxes.chunks_exact(8).enumerate() {
+        if !box_.iter().all(|v| v.is_finite()) {
+            return Err("Contact cutout contains a non-finite value".into());
+        }
+        let &[x, y, z, half_height, right_x, right_z, half_width, half_length] = box_ else {
+            return Err("Contact cutouts require eight floats per box".into());
+        };
+        if half_height <= 0. || half_width <= 0. || half_length <= 0. {
+            return Err("Contact cutout half-extents must be positive".into());
+        }
+        let right_len2 = right_x * right_x + right_z * right_z;
+        if (right_len2 - 1.).abs() > 1e-4 {
+            return Err("Contact cutout right must be a unit vector in XZ".into());
+        }
+        let o = 4 + i * 8;
+        packed[o..o + 8].copy_from_slice(&[x, y, z, half_height, right_x, right_z, half_width, half_length]);
+    }
+    Ok(packed)
 }
 use engine_embedded::environment::{PlanarLightmap, MAX_MAPS, MAX_TEXELS};
 // One count, three vec4s per projection and a shared row-major RGB pool.
@@ -184,8 +223,9 @@ pub fn lightmap_data(maps: &[PlanarLightmap]) -> Result<Vec<[f32; 4]>, String> {
     Ok(data)
 }
 pub const SCENE_BYTES: u64 = 304
-    + 4 * (crate::cascades::CASCADE_UNIFORM_FLOATS + engine_embedded::environment::UNIFORM_FLOATS)
-        as u64;
+    + 4 * (crate::cascades::CASCADE_UNIFORM_FLOATS
+        + engine_embedded::environment::UNIFORM_FLOATS
+        + CONTACT_CUTOUT_UNIFORM_FLOATS) as u64;
 pub struct Shadow {
     pub cube: super::reflection::Pair,
     pub lightmaps: Buffer,
@@ -194,6 +234,7 @@ pub struct Shadow {
     pub bind: BindGroup,
     pub globals: (Buffer, BindGroup),
     pub pipeline: RenderPipeline,
+    pub opaque_pipeline: RenderPipeline,
     pub enabled: bool,
     sampler: Sampler,
 }
@@ -291,6 +332,51 @@ impl Shadow {
             multiview: None,
             cache: None,
         });
+        let opaque_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[camera],
+            push_constant_ranges: &[],
+        });
+        const DEPTH_POS: [VertexAttribute; 1] = vertex_attr_array![0 => Float32x3];
+        let [_, instance_layout] = vertex_layouts();
+        let opaque_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Opaque directional shadow"),
+            layout: Some(&opaque_pl),
+            vertex: VertexState {
+                module: shader,
+                entry_point: Some("vs_depth"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &DEPTH_POS,
+                    },
+                    instance_layout,
+                ],
+            },
+            fragment: Some(FragmentState {
+                module: shader,
+                entry_point: Some("fs_depth"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth24Plus,
+                depth_write_enabled: true,
+                depth_compare: CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: DepthBiasState {
+                    constant: 2,
+                    slope_scale: 1.5,
+                    clamp: 0.,
+                },
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
         let sampler = device.create_sampler(&SamplerDescriptor {
             compare: Some(CompareFunction::LessEqual),
             min_filter: FilterMode::Linear,
@@ -308,6 +394,7 @@ impl Shadow {
             cube,
             globals: scene_block(device, camera, "Shadow scene"),
             pipeline,
+            opaque_pipeline,
             enabled: false,
             sampler,
         }
@@ -441,6 +528,9 @@ mod environment_tests {
         let env = crate::cascades::CASCADE_UNIFORM_OFFSET_FLOATS + 24 + 32;
         assert_eq!(data[env + 3], 1.);
         assert_eq!(data[env + 7], -1.);
+        let cut = data.len() - CONTACT_CUTOUT_UNIFORM_FLOATS;
+        assert_eq!(data[cut], 0.);
+        assert!(data[cut..].iter().all(|v| *v == 0.));
     }
 
     #[test]

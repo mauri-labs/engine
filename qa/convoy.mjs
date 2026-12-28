@@ -10,7 +10,7 @@ import {encode} from '../../arena/sdk/browser/msgpack.js'
 import {WireCodec,PROTOBUF} from '../../arena/sdk/browser/match-v1.js'
 import {INITIAL,step} from '../web/gameplay/convoy.mjs'
 
-const db=new URL(process.env.DG_MATCH_TEST_DATABASE_URL)
+const db=new URL(process.env.MAURI_MATCH_TEST_DATABASE_URL)
 assert.equal(db.hostname,'127.0.0.1')
 assert.equal(db.pathname,'/convoy')
 const dir=await mkdtemp(join(tmpdir(),'convoy-'))
@@ -25,10 +25,10 @@ async function wait(test,ms=10000){
 }
 async function start(label){
   const file=join(dir,label)
-  const child=spawn(process.env.DG_FIXTURE_BINARY,['--exact','serve_lifecycle_fixture'],{
+  const child=spawn(process.env.MAURI_FIXTURE_BINARY,['--exact','serve_lifecycle_fixture'],{
     cwd:'../arena',stdio:['ignore','inherit','inherit'],env:{...process.env,
-      DG_LIFECYCLE_FIXTURE:dir,DG_ADMIN_TOKEN:admin,DG_TICKET_SECRET:key,
-      DG_CLUB_URL:'http://127.0.0.1:1',DG_PORT_FILE:file,DG_LOBBY_GAMES:gameId}})
+      MAURI_LIFECYCLE_FIXTURE:dir,MAURI_ADMIN_TOKEN:admin,MAURI_TICKET_SECRET:key,
+      MAURI_CLUB_URL:'http://127.0.0.1:1',MAURI_PORT_FILE:file,MAURI_LOBBY_GAMES:gameId}})
   children.add(child)
   const port=await wait(async()=>{
     if(child.exitCode!==null)throw Error('Fixture stopped')
@@ -39,7 +39,7 @@ async function start(label){
   return {child,url}
 }
 function sql(expression){
-  return execFileSync('psql',['-XAt','-v','ON_ERROR_STOP=1','-c','select '+expression+" from dg_match.match_sessions where id='"+id+"'"],{encoding:'utf8'}).trim()
+  return execFileSync('psql',['-XAt','-v','ON_ERROR_STOP=1','-c','select '+expression+" from mauri_match.match_sessions where id='"+id+"'"],{encoding:'utf8'}).trim()
 }
 async function connect(host,role){
   const payload=Buffer.from(encode({aud:'match',matchId:id,release,gameId,role,exp:Math.floor(Date.now()/1000)+120})).toString('base64url')
@@ -62,7 +62,7 @@ async function connect(host,role){
 try{
   const first=await start('primary')
   const register=(...args)=>execFileSync(process.execPath,['../arena/cli/match.mjs',...args],{
-    encoding:'utf8',env:{...process.env,DG_MATCH_URL:first.url,DG_ADMIN_TOKEN:admin}})
+    encoding:'utf8',env:{...process.env,MAURI_MATCH_URL:first.url,MAURI_ADMIN_TOKEN:admin}})
   release=JSON.parse(register('publish',resolve('qa/convoy'),'--no-build')).release
   register('activate',gameId,release)
   const response=await fetch(first.url+'/internal/matches/'+id,{method:'POST',headers:{

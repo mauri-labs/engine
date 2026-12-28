@@ -1,0 +1,428 @@
+/* Mauri dark game UI kit. Scope every rule under .mauri / .mauri-*. */
+
+.mauri {
+  --mauri-bg: #121418;
+  --mauri-panel: #1c1f24;
+  --mauri-panel-2: #24282e;
+  --mauri-line: #343940;
+  --mauri-text: #eceae4;
+  --mauri-muted: #9aa1aa;
+  --mauri-accent: #f5d65c;
+  --mauri-accent-ink: #1a1c14;
+  --mauri-mint: #7eebc4;
+  --mauri-danger: #e08a7a;
+  --mauri-radius: 10px;
+  --mauri-focus: 0 0 0 3px #121418, 0 0 0 5px var(--mauri-accent);
+  box-sizing: border-box;
+  margin: 0;
+  color: var(--mauri-text);
+  font: 15px/1.45 ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+}
+
+.mauri-page {
+  min-height: 100dvh;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background:
+    radial-gradient(1200px 420px at 10% -10%, #2a2e24 0%, transparent 55%),
+    linear-gradient(180deg, #181b16 0%, var(--mauri-bg) 38%);
+}
+
+.mauri *,
+.mauri *::before,
+.mauri *::after { box-sizing: border-box; }
+
+.mauri-shell {
+  width: min(920px, 100%);
+  margin: 0 auto;
+  display: grid;
+  gap: 14px;
+}
+
+.mauri-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.mauri-kicker {
+  margin: 0;
+  color: var(--mauri-accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.mauri-title {
+  margin: 4px 0 0;
+  font-size: clamp(22px, 4vw, 34px);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.mauri-lead {
+  margin: 6px 0 0;
+  max-width: 42ch;
+  color: var(--mauri-muted);
+}
+
+.mauri-panel {
+  background: var(--mauri-panel);
+  border: 1px solid var(--mauri-line);
+  border-radius: var(--mauri-radius);
+  padding: 14px;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+}
+
+.mauri-panel h2,
+.mauri-panel h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.mauri-muted { color: var(--mauri-muted); margin: 0; }
+
+.mauri-row,
+.mauri-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.mauri-stack { display: grid; gap: 12px; }
+
+.mauri-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mauri-btn {
+  appearance: none;
+  min-height: 42px;
+  padding: 8px 14px;
+  border: 1px solid var(--mauri-line);
+  border-radius: 8px;
+  background: var(--mauri-panel-2);
+  color: var(--mauri-text);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.mauri-btn:hover { border-color: #4a515b; background: #2b3037; }
+.mauri-btn:active { transform: translateY(1px); }
+.mauri-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+
+.mauri-btn-primary {
+  background: var(--mauri-accent);
+  border-color: #d8bc45;
+  color: var(--mauri-accent-ink);
+}
+
+.mauri-btn-primary:hover { background: #f8de78; border-color: var(--mauri-accent); }
+
+.mauri-btn-ghost { background: transparent; }
+
+.mauri-btn:focus-visible,
+.mauri-tab input:focus-visible + span,
+.mauri-choice input:focus-visible + span,
+.mauri-toggle input:focus-visible + .mauri-toggle-ui,
+.mauri-check input:focus-visible + .mauri-check-ui,
+.mauri-select:focus-visible,
+.mauri-range:focus-visible {
+  outline: 2px solid var(--mauri-accent);
+  outline-offset: 2px;
+}
+
+.mauri-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 3px;
+  padding: 3px;
+  background: #16181c;
+  border: 1px solid var(--mauri-line);
+  border-radius: 8px;
+}
+
+.mauri-tab { position: relative; flex: 1 1 0; min-width: 0; }
+.mauri-tab input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.mauri-tab span {
+  display: grid;
+  place-items: center;
+  min-height: 32px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--mauri-muted);
+  font-size: 13px;
+  font-weight: 650;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.mauri-tab input:checked + span {
+  background: var(--mauri-accent);
+  color: var(--mauri-accent-ink);
+}
+.mauri-tab input:hover + span { color: var(--mauri-text); }
+.mauri-tab input:checked:hover + span { color: var(--mauri-accent-ink); }
+
+.mauri-toggle,
+.mauri-check {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mauri-toggle input,
+.mauri-check input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+
+.mauri-toggle-ui {
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  background: #2c3138;
+  border: 1px solid var(--mauri-line);
+  position: relative;
+  flex: none;
+}
+.mauri-toggle-ui::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #c5c9cf;
+}
+.mauri-toggle input:checked + .mauri-toggle-ui {
+  background: #3d4324;
+  border-color: #8f8538;
+}
+.mauri-toggle input:checked + .mauri-toggle-ui::after {
+  left: 20px;
+  background: var(--mauri-accent);
+}
+
+.mauri-check-ui {
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--mauri-line);
+  border-radius: 4px;
+  background: #16181c;
+  flex: none;
+}
+.mauri-check input:checked + .mauri-check-ui {
+  background: var(--mauri-accent);
+  border-color: #d8bc45;
+  box-shadow: inset 0 0 0 3px #1c1f24;
+}
+
+.mauri-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.mauri-fieldset legend {
+  padding: 0;
+  margin: 0 0 8px;
+  font-weight: 700;
+}
+
+.mauri-choices { display: grid; gap: 8px; }
+.mauri-choice { position: relative; display: block; }
+.mauri-choice input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.mauri-choice span {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--mauri-line);
+  border-radius: 8px;
+  background: #181b20;
+  pointer-events: none;
+}
+.mauri-choice small { color: var(--mauri-muted); }
+.mauri-choice input:checked + span {
+  border-color: var(--mauri-accent);
+  background: #26281c;
+  box-shadow: inset 3px 0 0 var(--mauri-accent);
+}
+.mauri-choice input:focus-visible + span {
+  border-color: var(--mauri-accent);
+}
+
+.mauri-field { display: grid; gap: 6px; min-width: 0; }
+.mauri-field label,
+.mauri-label {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--mauri-muted);
+}
+
+.mauri-select {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 32px 8px 12px;
+  border: 1px solid var(--mauri-line);
+  border-radius: 8px;
+  background:
+    linear-gradient(45deg, transparent 50%, var(--mauri-accent) 50%) calc(100% - 16px) 18px / 6px 6px no-repeat,
+    linear-gradient(135deg, var(--mauri-accent) 50%, transparent 50%) calc(100% - 11px) 18px / 6px 6px no-repeat,
+    var(--mauri-panel-2);
+  color: var(--mauri-text);
+  font: inherit;
+  appearance: none;
+}
+
+.mauri-range {
+  width: 100%;
+  accent-color: var(--mauri-accent);
+  height: 28px;
+}
+
+.mauri-meter { display: grid; gap: 4px; }
+.mauri-meter header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--mauri-muted);
+}
+.mauri-progress {
+  width: 100%;
+  height: 10px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #16181c;
+  accent-color: var(--mauri-accent);
+}
+.mauri-progress::-webkit-progress-bar { background: #16181c; }
+.mauri-progress::-webkit-progress-value { background: var(--mauri-accent); }
+.mauri-progress::-moz-progress-bar { background: var(--mauri-accent); }
+.mauri-progress-mint { accent-color: var(--mauri-mint); }
+.mauri-progress-mint::-webkit-progress-value { background: var(--mauri-mint); }
+.mauri-progress-mint::-moz-progress-bar { background: var(--mauri-mint); }
+
+.mauri-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--mauri-line);
+  border-radius: 8px;
+}
+.mauri-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+  font-size: 13px;
+}
+.mauri-table caption {
+  caption-side: top;
+  text-align: left;
+  padding: 8px 10px;
+  color: var(--mauri-muted);
+  font-size: 12px;
+}
+.mauri-table th,
+.mauri-table td {
+  padding: 7px 8px;
+  border-top: 1px solid var(--mauri-line);
+  vertical-align: top;
+}
+.mauri-table th {
+  color: var(--mauri-muted);
+  font-weight: 650;
+  text-align: left;
+  background: #181b20;
+}
+.mauri-table .mauri-pos {
+  width: 2.4em;
+  color: var(--mauri-muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.mauri-table .mauri-name {
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: auto;
+  line-height: 1.35;
+}
+.mauri-table .mauri-time,
+.mauri-table .mauri-gap {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  font-family: ui-monospace, "Cascadia Mono", Menlo, monospace;
+  font-size: 12px;
+}
+.mauri-table .mauri-time {
+  width: 1%;
+  min-width: calc(10ch + 20px);
+}
+.mauri-table .mauri-gap {
+  width: 1%;
+  min-width: calc(8ch + 20px);
+}
+.mauri-fast { color: var(--mauri-mint); }
+.mauri-fast .mauri-time { font-weight: 700; }
+
+.mauri-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #2a3128;
+  color: var(--mauri-mint);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mauri-foot {
+  color: var(--mauri-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .mauri-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 360px) {
+  .mauri { font-size: 14px; }
+  .mauri-page { padding: 10px; }
+  .mauri-panel { padding: 12px; }
+  .mauri-table th,
+  .mauri-table td { padding: 6px 4px; }
+  .mauri-table .mauri-time { min-width: calc(10ch + 12px); }
+  .mauri-table .mauri-gap { min-width: calc(8ch + 12px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mauri-btn:active { transform: none; }
+}

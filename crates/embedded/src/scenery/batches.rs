@@ -38,7 +38,9 @@ impl<T: bytemuck::Pod> Stream<T> {
             self.previous.clear();
         }
         let gpu = self.gpu.as_ref().unwrap();
-        if let Some(range) = changed_range(bytemuck::cast_slice(&self.previous), data) {
+        for range in changed_pages(bytemuck::cast_slice(&self.previous), data).iter().map(|(first, end)| {
+            first * PAGE..(end * PAGE).min(data.len())
+        }) {
             queue.write_buffer(gpu, range.start as u64, &data[range]);
         }
         // The newly assembled list already is an exact CPU mirror. Retain it
@@ -58,19 +60,29 @@ impl<T: bytemuck::Pod> Stream<T> {
     }
 }
 
-// One aligned queue write. Skip unchanged pages at either end, including
-// frames that simply drop a suffix of the previous visible list.
-fn changed_range(old: &[u8], new: &[u8]) -> Option<Range<usize>> {
-    const PAGE: usize = 4096;
-    let mut pages = new.chunks(PAGE).enumerate().filter(|(i, page)| {
+const PAGE: usize = 4096;
+const PAGE_GAP: usize = 1;
+const PAGE_WRITES: usize = 4;
+
+// Page slots for DirtySpans. Skip the scan when nothing changed or the
+// previous mirror is empty after a grow, truncate-to-empty, or buffer rebuild.
+fn changed_pages(old: &[u8], new: &[u8]) -> crate::gpu::DirtySpans<PAGE_WRITES> {
+    let mut dirty = crate::gpu::DirtySpans::new(PAGE_GAP);
+    if new.is_empty() || old == new {
+        return dirty;
+    }
+    let pages = new.len().div_ceil(PAGE);
+    if old.is_empty() {
+        dirty.cover(0, pages);
+        return dirty;
+    }
+    for (i, page) in new.chunks(PAGE).enumerate() {
         let start = i * PAGE;
-        old.get(start..start + page.len()) != Some(*page)
-    });
-    let start = pages.next()?.0 * PAGE;
-    let end = pages
-        .next_back()
-        .map_or(start + PAGE, |(i, _)| (i + 1) * PAGE);
-    Some(start..end.min(new.len()))
+        if old.get(start..start + page.len()) != Some(page) {
+            dirty.mark(i);
+        }
+    }
+    dirty
 }
 
 #[derive(Default)]
@@ -342,15 +354,45 @@ impl Streams {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn byte_ranges(old: &[u8], new: &[u8]) -> Vec<Range<usize>> {
+        changed_pages(old, new)
+            .iter()
+            .map(|(first, end)| first * PAGE..(end * PAGE).min(new.len()))
+            .collect()
+    }
+
     #[test]
     fn updates_only_changed_pages_and_truncates_without_upload() {
         let old = vec![0; 16384];
-        assert_eq!(changed_range(&old, &old[..1024]), None);
+        assert_eq!(byte_ranges(&old, &old[..1024]), Vec::<Range<usize>>::new());
         let mut new = old.clone();
         new[5000] = 1;
-        assert_eq!(changed_range(&old, &new), Some(4096..8192));
+        assert_eq!(byte_ranges(&old, &new), vec![4096..8192]);
         new[12288] = 2;
-        assert_eq!(changed_range(&old, &new[..12292]), Some(4096..12292));
-        assert_eq!(changed_range(&old[..8192], &old), Some(8192..16384));
+        assert_eq!(byte_ranges(&old, &new[..12292]), vec![4096..8192, 12288..12292]);
+        assert_eq!(byte_ranges(&old[..8192], &old), vec![8192..16384]);
+        assert_eq!(byte_ranges(&old, &old), Vec::<Range<usize>>::new());
+        assert_eq!(byte_ranges(&[], &old), vec![0..16384]);
+        new[16383] = 3;
+        assert_eq!(
+            byte_ranges(&old, &new),
+            vec![4096..8192, 12288..16384]
+        );
+    }
+
+    #[test]
+    fn sparse_page_writes_saturate_at_four_spans() {
+        let old = vec![0u8; PAGE * 12];
+        let mut new = old.clone();
+        for page in [0usize, 2, 4, 6, 8, 10] {
+            new[page * PAGE] = 1;
+        }
+        let ranges = byte_ranges(&old, &new);
+        assert_eq!(ranges.len(), 4);
+        for page in [0usize, 2, 4, 6, 8, 10] {
+            let at = page * PAGE;
+            assert!(ranges.iter().any(|range| range.contains(&at)));
+        }
+        assert_eq!(ranges[3], 6 * PAGE..11 * PAGE);
     }
 }

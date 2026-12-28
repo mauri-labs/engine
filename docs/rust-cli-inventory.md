@@ -32,7 +32,8 @@ mauri call <name> DIR JSON
 | Сцены 3D | `scene_schema` · `scene_inspect` · `scene_apply` · `scene_undo` · `scene_batch` | [author3.rs](../tools/mauri/src/author3.rs) |
 | Планировка | `room_layout` · `building_layout` | [layout.rs](../tools/mauri/src/layout.rs) |
 | Проект / файлы / jobs | `project_info` · `project_new` · `project_recover` · `read_file` · `write_file` · `job_start` · `job_status` · `job_cancel` | [operations.rs](../tools/mauri/src/operations.rs) · [rust_new.rs](../tools/mauri/src/rust_new.rs) · [transaction.rs](../tools/mauri/src/transaction.rs) · [jobs.rs](../tools/mauri/src/jobs.rs) |
-| Эскиз и модель | `asset_landmarks` | [landmarks.rs](../tools/mauri/src/landmarks.rs) · [Пример](forma.md#ориентиры-на-эскизе) |
+| Наборы GLB, одежда и клипы | `asset_kit` | [Рецепты](asset-kit.md) · [Проверка CLI и MCP](../qa/mauri_check_kit.py) |
+| Эскиз и модель | `asset_landmarks` | [landmarks.rs](../tools/mauri/src/landmarks.rs) · [Пример](sculta.md#ориентиры-на-эскизе) |
 | Ассеты / отчёты | `asset_import` · `asset_links` · `asset_pack_skinned` · `asset_pack_rigid` · `frame_report` · `lifetime_report` | [import.rs](../tools/mauri/src/import.rs) · [links.rs](../tools/mauri/src/links.rs) · [outfit.rs](../tools/mauri/src/outfit.rs) · [reports.rs](../tools/mauri/src/reports.rs) |
 | Сборка / UI / native | `game_build` · `game_test` · `game_revision` · `ui_snapshot` · `game_native_capture` | [rust_export.rs](../tools/mauri/src/rust_export.rs) · [rust_wasm.rs](../tools/mauri/src/rust_wasm.rs) · [ui_snapshot.rs](../tools/mauri/src/ui_snapshot.rs) · [native.rs](../tools/mauri/src/native.rs) |
 | Preview-сессия | `game_run` · `game_input` · `game_step` · `game_scene` · `game_inspect` · `game_capture` · `game_camera` · `game_district` · `game_stop` | [browser.rs](../tools/mauri/src/browser.rs) (+ [cdp.rs](../tools/mauri/src/cdp.rs)) |
@@ -71,7 +72,7 @@ mauri call <name> DIR JSON
 |---|---|
 | `game_2d` | ≤512 actions; entry только `.mjs`/`.ts` (ASCII `./-_`); `micro` — узкий граф (`tap`/`canvas`/`commands` или каталог entry); повторный экспорт вне `dist/` запрещён, если файл уже есть |
 | `game_route` | 1…512 steps; `width`/`height` 1…4096 (умолч. 960×540); walk `path` 2…4096 точек; `renderer=native` — без `trace`, `distances`, `district`, `includeUI` |
-| `asset_import` | `.glb`/`.gltf`/`.forma`/`.blend`; `preview` только для `.forma`; [LOD](../tools/mauri/src/lod.rs) для жёстких непрозрачных моделей. Коэффициент задаёт цель, границы сетки ограничивают упрощение |
+| `asset_import` | `.glb`/`.gltf`/`.sculta`/`.blend`; `preview` только для `.sculta`; [LOD](../tools/mauri/src/lod.rs) для жёстких непрозрачных моделей. Коэффициент задаёт цель, границы сетки ограничивают упрощение |
 | `room_layout` / walk search | `limit` 1…5000 |
 | `scene_inspect` area | `limit` 1…500 (схема каталога) |
 | `read_file` / `write_file` / resources | белые пути; дерево ≤64 уровней; ≤50 000 файлов в списке |

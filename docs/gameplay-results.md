@@ -72,7 +72,7 @@
 bash qa/check-gameplay.sh
 CONVOY_ARENA=1 bash qa/check-continuation.sh
 bash qa/gameplay-hosts.sh
-FORMA=$(command -v forma) npm --prefix tools test
+SCULTA=$(command -v sculta) npm --prefix tools test
 cargo clippy --offline --locked --all-targets -p mauri-gameplay -- -D warnings
 ```
 

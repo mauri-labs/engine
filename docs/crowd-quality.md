@@ -257,7 +257,7 @@ const report = appearanceCosts(engine.resourceStats(), [
 ### Парный тест на одинаковой геометрии
 
 Запустите `qa/crowd-bench.mjs` с обычными аргументами, затем повторите с
-`DG_SPLIT_SURVEYOR=1`. Файлы второго режима имеют суффикс split у имени
+`MAURI_SPLIT_SURVEYOR=1`. Файлы второго режима имеют суффикс split у имени
 рендера. Тест делит треугольники публичной модели по высоте в исходной позе.
 Оба исходных файла сохраняют полный скелет, вершины и анимации. Перед загрузкой на GPU движок исключает вершины, на которые не ссылается ни один индекс части. Исходные границы для отсечения сохраняются. Так можно измерить
 цену двух независимых обновлений позы при неизменном числе треугольников.
@@ -435,10 +435,10 @@ const reservation = swap.request(nextModelKeys)
 ### Фазы и время GPU
 
 По умолчанию `qa/crowd-bench.mjs` сдвигает время клипа на 137 мс
-на каждого следующего человека. `DG_SYNC_POSES=1` синхронизирует
+на каждого следующего человека. `MAURI_SYNC_POSES=1` синхронизирует
 время внутри каждого клипа. Покачивание по высоте сохраняется в обоих режимах.
 
-`DG_GPU_TIME=1` включает аппаратные запросы. WebGPU измеряет интервал
+`MAURI_GPU_TIME=1` включает аппаратные запросы. WebGPU измеряет интервал
 между границами проходов теней и цвета, WebGL2 измеряет команды кадра
 через EXT_disjoint_timer_query_webgl2. Сравнивайте политики внутри одного
 рендерера. Поле submit измеряет вызов на стороне CPU. При отсутствии
@@ -450,13 +450,13 @@ const reservation = swap.request(nextModelKeys)
 Пример для 100 человек и 120 кадров после прогрева
 
 ```sh
-DG_GPU_TIME=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
-DG_GPU_TIME=1 DG_SYNC_POSES=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
+MAURI_GPU_TIME=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
+MAURI_GPU_TIME=1 MAURI_SYNC_POSES=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
 ```
 
 ### Улица и составная модель
 
-`DG_STREET=1` добавляет 87 статических объектов и движение камеры по
+`MAURI_STREET=1` добавляет 87 статических объектов и движение камеры по
 воспроизводимой траектории. Геометрия улицы остаётся в кадре при проверке
 видимости. В конце прогона проверяется вклад каждого персонажа, а при
 разделении модели требуется вклад обеих частей. Счётчики улицы находятся
@@ -466,8 +466,8 @@ DG_GPU_TIME=1 DG_SYNC_POSES=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
 разрешение, число кадров, прогрев и политику детализации.
 
 ```sh
-DG_STREET=1 DG_GPU_TIME=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
-DG_STREET=1 DG_GPU_TIME=1 DG_SPLIT_SURVEYOR=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
+MAURI_STREET=1 MAURI_GPU_TIME=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
+MAURI_STREET=1 MAURI_GPU_TIME=1 MAURI_SPLIT_SURVEYOR=1 node qa/crowd-bench.mjs DIST OUT webgpu 120 100
 ```
 
 Обе части используют исходный скелет. Число треугольников сохраняется.

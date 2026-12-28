@@ -72,11 +72,26 @@ mod web {
             Ok(Self { render, surface, presentation: Default::default(), inspection_camera: None, scenery: Vec::new() })
         }
         pub fn set_reflections(&mut self,enabled:bool){self.render.set_reflections(enabled);}
+        pub fn set_highlight_knee(&mut self, threshold: f32) {
+            self.render.set_highlight_knee(threshold);
+        }
+        /// One-time upload of ReflectionProbe[] instead of serializing maps every frame.
+        pub fn set_reflection_probes(&mut self, json: &str, roughness_limit: f32) -> Result<(), JsValue> {
+            if json.len() > 1_600_000 {
+                return Err(JsValue::from_str("Reflection payload exceeds two 128px cubes"));
+            }
+            let probes = serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            self.render.set_reflection_probes(probes, roughness_limit).map_err(|e| JsValue::from_str(&e))
+        }
         /// World units. Zero radius restores one tile, zero extent uses full scene depth.
         pub fn set_shadow_focus(&mut self, radius: f32, extent: f32) {
             self.render.set_shadow_focus(Some(radius), Some(extent));
         }
         pub fn set_lightmap_enabled(&mut self,enabled:bool){self.render.set_lightmap_enabled(enabled);}
+        /// Flat oriented boxes, eight floats each. An empty slice clears foliage cutouts.
+        pub fn set_contact_cutouts(&mut self, boxes: &[f32]) -> Result<(), JsValue> {
+            self.render.set_contact_cutouts(boxes).map_err(|e| JsValue::from_str(&e))
+        }
         pub fn resize(&mut self, w: u32, h: u32) {
             self.render.resize(w, h);
             self.render.configure(&self.surface);
@@ -86,8 +101,49 @@ mod web {
                 .install_glb(key, data)
                 .map_err(|e| JsValue::from_str(&e))
         }
+        /// Install validated indices in compacted primitive order, sharing the vertex buffers.
+        pub fn install_index_lod(&mut self, key: &str, level: u32, packed: &[u32]) -> Result<(), JsValue> {
+            self.render.install_index_lod(key, level, packed).map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn select_index_lod(&mut self, key: &str, level: u32) -> Result<(), JsValue> {
+            self.render.select_index_lod(key, level).map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn install_virtual_scene(&mut self, key: &str, bytes: &[u8], width: u32, height: u32,
+                                     side: u32, materials: &[u32]) -> Result<(), JsValue> {
+            self.render.install_virtual_scene(key,bytes,width,height,side,materials)
+                .map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn install_geometry_page(&mut self, key:&str, first:u32, count:u32, bytes:&[u8]) -> Result<(), JsValue> {
+            self.render.install_geometry_page(key, first, count, bytes).map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn remove_geometry_page(&mut self, key:&str, first:u32) {
+            self.render.remove_geometry_page(key, first);
+        }
+        pub fn write_texture_page(&mut self, key:&str, page:u32, slot:u32, rgba:&[u8]) -> Result<(), JsValue> {
+            self.render.write_texture_page(key, page, slot, rgba).map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn remove_texture_page(&mut self, key:&str, page:u32, slot:u32) {
+            self.render.remove_texture_page(key, page, slot);
+        }
         pub fn unload_glb(&mut self, key: &str) {
             self.render.unload_glb(key);
+        }
+        /// Render a separate frame JSON into a reused offscreen view bound to an installed
+        /// single-material opaque unlit GLB mesh's base-color texture (authored UVs, no readback).
+        /// Call before normal rendering; drawing `key` into itself is rejected.
+        pub fn render_to_asset(
+            &mut self,
+            key: &str,
+            width: u32,
+            height: u32,
+            json: &str,
+            time: f32,
+        ) -> Result<(), JsValue> {
+            let frame: Frame =
+                serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            self.render
+                .render_to_asset(key, width, height, &frame, time)
+                .map_err(|e| JsValue::from_str(&e))
         }
         pub fn render(&mut self, json: &str, time: f32) -> Result<(), JsValue> {
             let frame: Frame =

@@ -16,11 +16,11 @@ const assets=resolve(qa,"../examples/switchpost/assets");
 const hash=async path=>createHash("sha256").update(await readFile(path)).digest("hex");
 const inputs={viewer:await hash(join(dist,"game_viewer_bg.wasm")),model:await hash(join(assets,"surveyor.glb")),
   runner:await hash(join(qa,"crowd-runner.mjs"))};
-const split=process.env.DG_SPLIT_SURVEYOR==="1";
-const smoothing=process.env.DG_SMOOTH_POSES==="1";
-const sync=process.env.DG_SYNC_POSES==="1",profile=process.env.DG_GPU_TIME==="1";
-const street=process.env.DG_STREET==="1";
-const packed=process.env.DG_PACK_SURVEYOR==="1";
+const split=process.env.MAURI_SPLIT_SURVEYOR==="1";
+const smoothing=process.env.MAURI_SMOOTH_POSES==="1";
+const sync=process.env.MAURI_SYNC_POSES==="1",profile=process.env.MAURI_GPU_TIME==="1";
+const street=process.env.MAURI_STREET==="1";
+const packed=process.env.MAURI_PACK_SURVEYOR==="1";
 if(packed&&split)throw Error("Choose packed or split");
 const prefix=backend+(packed?"-packed":"")+(street?"-street":"")+(sync?"-sync":"")+(profile?"-gpu":"")+(split?"-split":"")+(smoothing?"-smooth":"");
 const extra=new Map();

@@ -97,18 +97,6 @@ pub(crate) fn plan_with_extent(
     }
 }
 
-/// Conservative clip bounds of an unskinned local sphere in an orthographic
-/// tile. Test in light space so off-camera objects can still cast shadows.
-pub(crate) fn intersects_tile(matrix: Mat4, center: Vec3, radius: f32) -> bool {
-    let p = matrix.transform_point3(center);
-    let extent = (matrix.x_axis.truncate().abs()
-        + matrix.y_axis.truncate().abs()
-        + matrix.z_axis.truncate().abs())
-        * radius;
-    (p + extent).cmpge(Vec3::new(-1., -1., 0.)).all()
-        && (p - extent).cmple(Vec3::ONE).all()
-}
-
 /// World-unit size of one near-tile texel for a given radius.
 #[inline]
 fn near_texel_world(radius: f32) -> f32 {
@@ -289,12 +277,13 @@ mod tests {
 
     #[test]
     fn tile_culling_keeps_partial_and_scaled_casters() {
+        use crate::mesh_bounds::in_tile;
         let model = Mat4::from_translation(Vec3::new(1.5, 0., 0.5))
             * Mat4::from_scale(Vec3::new(2., 1., 1.));
-        assert!(intersects_tile(model, Vec3::ZERO, 0.26));
-        assert!(!intersects_tile(model, Vec3::ZERO, 0.24));
-        assert!(!intersects_tile(Mat4::IDENTITY, -Vec3::Z, 0.9));
-        assert!(intersects_tile(Mat4::IDENTITY, Vec3::Z, 0.1));
+        assert!(in_tile(model, Vec3::ZERO, Vec3::splat(0.26)));
+        assert!(!in_tile(model, Vec3::ZERO, Vec3::splat(0.24)));
+        assert!(!in_tile(Mat4::IDENTITY, -Vec3::Z, Vec3::splat(0.9)));
+        assert!(in_tile(Mat4::IDENTITY, Vec3::Z, Vec3::splat(0.1)));
     }
 
     #[test]
@@ -367,6 +356,7 @@ mod tests {
                 + CASCADE_UNIFORM_FLOATS
                 + 32
                 + engine_embedded::environment::UNIFORM_FLOATS
+                + crate::lighting::CONTACT_CUTOUT_UNIFORM_FLOATS
         );
     }
 

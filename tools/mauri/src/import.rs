@@ -2,7 +2,7 @@
 //!
 //! Packs project-relative `.glb` / `.gltf` sources (external buffers and images under the
 //! source directory) into one portable GLB, writes `assets/*.glb` plus `.engine-imports`
-//! receipt fingerprints via [`crate::transaction::commit`]. Forma and Blender are opt-in external converters.
+//! receipt fingerprints via [`crate::transaction::commit`]. Sculta and Blender are opt-in external converters.
 //!
 //! Caller holds [`Project::lock`] and clears any pending journal.
 
@@ -49,11 +49,11 @@ pub fn run(p: &Project, args: &Value) -> Result<Value> {
     let _ = p.resolve(path)?;
 
     let ext = extension_of(path);
-    if preview && ext != "forma" {
-        bail!("Model preview requires a .forma recipe");
+    if preview && ext != "sculta" {
+        bail!("Model preview requires a .sculta recipe");
     }
-    if !matches!(ext.as_str(), "glb" | "gltf" | "forma" | "blend") {
-        bail!("Supported asset sources: .glb .gltf .forma .blend");
+    if !matches!(ext.as_str(), "glb" | "gltf" | "sculta" | "blend") {
+        bail!("Supported asset sources: .glb .gltf .sculta .blend");
     }
 
     let name = match obj.get("name").and_then(Value::as_str) {
@@ -101,8 +101,8 @@ pub fn run(p: &Project, args: &Value) -> Result<Value> {
 
     let mut generator = None;
     let mut preview_png = None;
-    let (packed, dependencies) = if matches!(ext.as_str(), "forma" | "blend") {
-        let conversion = crate::converter::convert(p, path, ext == "forma", preview)?;
+    let (packed, dependencies) = if matches!(ext.as_str(), "sculta" | "blend") {
+        let conversion = crate::converter::convert(p, path, ext == "sculta", preview)?;
         generator = conversion.generator;
         preview_png = conversion.preview;
         (conversion.model, conversion.dependencies)

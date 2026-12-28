@@ -21,6 +21,7 @@ const wasm = join(metadata.target_directory,'wasm32-unknown-unknown',profile,'ga
 await run(env.WASM_BINDGEN || 'wasm-bindgen',['--target','web','--out-dir',destination,'--out-name','game_viewer',wasm],{cwd,env});
 if(env.ENGINE_COMPACT_WASM==='1')console.error('Viewer WASM',await compactViewer(join(destination,'game_viewer_bg.wasm'),env));
 for(const file of ['resource-stream.mjs','resource-stream.d.mts','outfit-plan.mjs','outfit-plan.d.mts','appearance-pool.mjs','appearance-pool.d.mts','district-cache.mjs','adaptive-profile.mjs','diagnostics.js','player.js','player-ui.js','player-audio.mjs','spatial-audio.mjs','ui-layout.mjs','save-slots.js','input-bindings.mjs']) await copyFile(join(sdk,'web',file),join(destination,file));
+if(env.MAURI_GEOMETRY==='1')await (await import('../tools/build-geometry.mjs')).buildGeometry(destination);
 if(env.MAURI_INDEXEDDB==='1')await copyFile(join(sdk,'web','indexeddb-slots.mjs'),join(destination,'indexeddb-slots.mjs'));
 await mkdir(join(destination,'2d'),{recursive:true});
 await copyFile(join(sdk,'web','2d','mixer.mjs'),join(destination,'2d','mixer.mjs'));

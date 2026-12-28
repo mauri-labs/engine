@@ -6,7 +6,7 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
-          - ${{ vars.DG_MAC_RUNNER || 'macos-latest' }}
+          - ${{ vars.MAURI_MAC_RUNNER || 'macos-latest' }}
           - windows-latest
     runs-on: ${{ matrix.os }}
     steps:
@@ -49,7 +49,7 @@ jobs:
       - run: python3 qa/feature-index.py --check
       - run: cargo build --locked --manifest-path tools/mauri/Cargo.toml
       - run: npm ci --prefix tools
-      - run: node --test tools/test.mjs tools/forma.test.mjs qa/save-slots.test.mjs qa/input-bindings.test.mjs
+      - run: node --test tools/test.mjs tools/sculta.test.mjs qa/save-slots.test.mjs qa/input-bindings.test.mjs
       - run: python3 qa/package.py all --out dist/release
       - run: python3 qa/package-check.py dist/release
       - uses: actions/upload-artifact@v4

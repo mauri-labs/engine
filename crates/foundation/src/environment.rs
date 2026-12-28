@@ -195,7 +195,7 @@ pub struct ReflectionProbe {
 }
 impl ReflectionProbe {
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.resolution, 4 | 8 | 16 | 32)
+        if !matches!(self.resolution, 4 | 8 | 16 | 32 | 64 | 128)
             || self.rgb.len() != 12 * (4 * self.resolution as usize * self.resolution as usize - 1)
             || !self.rgb.bytes().all(|b| b.is_ascii_hexdigit())
             || !(self.fade.is_finite()
@@ -385,6 +385,24 @@ impl Exposure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn high_resolution_probes_require_the_full_mip_chain() {
+        for resolution in [64, 128, 256] {
+            let mut probe = ReflectionProbe {
+                position: [0.; 3],
+                min: [-1.; 3],
+                max: [1.; 3],
+                fade: 1.,
+                resolution,
+                scale: 2.,
+                rgb: "00".repeat(6 * (4 * resolution as usize * resolution as usize - 1)),
+            };
+            assert_eq!(probe.validate().is_ok(), resolution <= 128);
+            probe.rgb.truncate(probe.rgb.len() - 2);
+            assert!(probe.validate().is_err());
+        }
+    }
+
     #[test]
     fn adaptation_is_independent_of_frame_count() {
         let mut a = Exposure::default();

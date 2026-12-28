@@ -59,6 +59,8 @@ pub struct Paging {
     policy: StreamingPolicy,
     regions: Vec<Region>,
     clock: f32,
+    forecast: crate::forecast::TravelForecast,
+    lookahead: Option<(Vec2, Vec2)>,
     budget: Option<(u64, f32)>,
     detail_radius: f32,
     ranked: Vec<(usize, f32)>,
@@ -72,6 +74,8 @@ impl Paging {
             policy,
             regions: Vec::new(),
             clock: 0.,
+            forecast: Default::default(),
+            lookahead: None,
             budget: None,
             detail_radius: f32::INFINITY,
             ranked: Vec::new(),
@@ -115,7 +119,19 @@ impl Paging {
             .count()
     }
     pub fn tick(&mut self, dt: f32, p: Vec2, check_boundary: bool) {
+        if !dt.is_finite() || dt < 0. || !p.is_finite() {
+            return;
+        }
         self.clock += dt;
+        // Retain the entire prediction envelope. A region must never be both
+        // requested for the next step and immediately evicted for this one.
+        let margin = (self.policy.retain - self.policy.prefetch).max(0.);
+        let ahead = self.forecast.advance(p, dt, 0.35, margin, 40.);
+        let next = (ahead != p).then_some((p, ahead));
+        if next != self.lookahead {
+            self.lookahead = next;
+            self.settled = None;
+        }
         if check_boundary {
             self.blocked = self.missing_at(p);
         }
@@ -224,9 +240,21 @@ impl Paging {
             .count()
             >= self.policy.max_pending;
         self.ranked.clear();
+        let ahead = self
+            .lookahead
+            .filter(|(last, _)| *last == p)
+            .map(|(_, q)| q);
         for (i, r) in self.regions.iter().enumerate() {
             let distance = r.distance(p);
-            let wanted = distance <= self.policy.prefetch.powi(2)
+            // Use the real position for authorizing a crossing, protection
+            // and refinement. Motion only ranks speculative requests.
+            let priority = ahead.map_or(distance, |q| {
+                if distance > self.policy.retain.powi(2) {
+                    return distance;
+                }
+                distance.min(r.distance(q) + p.distance_squared(q) * 0.25)
+            });
+            let wanted = priority <= self.policy.prefetch.powi(2)
                 || planes.as_ref().is_some_and(|v| {
                     r.in_view(
                         v,
@@ -251,7 +279,7 @@ impl Paging {
             }
             // Retained regions outside the request volume lose priority first.
             self.ranked
-                .push((i, if wanted { distance } else { f32::INFINITY }));
+                .push((i, if wanted { priority } else { f32::INFINITY }));
         }
         self.ranked
             .sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
@@ -276,7 +304,9 @@ impl Paging {
                 && (!r.preview || self.clock >= r.refine_after)
                 && distance.is_finite()
                 && (matches!(r.state, State::Absent | State::Retry(_))
-                    || (r.state == State::Resident && r.preview && distance <= self.detail_radius))
+                    || (r.state == State::Resident
+                        && r.preview
+                        && r.distance(p) <= self.detail_radius))
             {
                 closest = Some((i, distance));
             }
@@ -348,6 +378,25 @@ mod tests {
         assert!(p.enable([[0., 0., 10., 10.], [10., 0., 20., 10.], [20., 0., 30., 10.]]));
         p
     }
+    #[test]
+    fn walking_advances_loading_but_never_unlocks_a_missing_region() {
+        let mut p = paging();
+        p.policy.prefetch = 4.;
+        p.policy.retain = 9.;
+        let here = Vec2::new(5., 5.);
+        p.tick(0.1, Vec2::new(4., 5.), true);
+        p.tick(0.1, here, true);
+        assert_eq!(p.next(here, None), 1);
+        p.finish(0, true);
+        assert_eq!(p.next(here, None), 2);
+        assert!(!p.allow(Vec2::new(10.1, 5.)));
+        p.finish(1, false);
+        assert!(!p.allow(Vec2::new(10.1, 5.)));
+        p.tick(0.1, Vec2::new(25., 5.), true);
+        assert!(p.lookahead.is_none());
+        assert!(p.blocked);
+    }
+
     #[test]
     fn settled_plans_wake_on_events_and_retry_without_motion() {
         let mut p = paging();

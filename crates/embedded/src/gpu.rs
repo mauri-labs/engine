@@ -1,4 +1,8 @@
 //! Device selection shared by the standard renderer and custom passes on embedded surfaces.
+#[cfg(target_os = "android")]
+mod android;
+mod dirty;
+pub use dirty::DirtySpans;
 use wgpu::*;
 
 pub struct GraphicsDevice {
@@ -50,6 +54,14 @@ impl GraphicsDevice {
         trace: bool,
         texture_compression: bool,
     ) -> Result<Self, String> {
+        #[cfg(target_os = "android")]
+        let reusable = surface.filter(|_| {
+            !hiz && !trace && !texture_compression && android::INSTANCE.get() == Some(instance)
+        });
+        #[cfg(target_os = "android")]
+        if let Some((adapter, device, queue)) = reusable.and_then(|s| android::reuse(s, power)) {
+            return Self::for_surface(adapter, device, queue, surface);
+        }
         let adapter = instance
             .request_adapter(&RequestAdapterOptions {
                 power_preference: power,
@@ -82,6 +94,20 @@ impl GraphicsDevice {
             })
             .await
             .map_err(|e| e.to_string())?;
+        let gpu = Self::for_surface(adapter, device, queue, surface)?;
+        #[cfg(target_os = "android")]
+        if reusable.is_some() {
+            android::retain(&gpu.adapter, &gpu.device, &gpu.queue, power);
+        }
+        Ok(gpu)
+    }
+
+    fn for_surface(
+        adapter: Adapter,
+        device: Device,
+        queue: Queue,
+        surface: Option<&Surface<'_>>,
+    ) -> Result<Self, String> {
         let format = match surface {
             Some(s) => {
                 let caps = s.get_capabilities(&adapter);
@@ -117,10 +143,18 @@ pub fn acquire(
     surface: &Surface<'_>,
     configure: impl FnOnce(),
 ) -> Result<Option<SurfaceTexture>, String> {
-    let result = match surface.get_current_texture() {
+    acquire_result(|| surface.get_current_texture(), configure)
+}
+
+/// Retry `acquire` once after reconfiguring a lost or outdated surface.
+fn acquire_result<T>(
+    mut acquire: impl FnMut() -> Result<T, SurfaceError>,
+    configure: impl FnOnce(),
+) -> Result<Option<T>, String> {
+    let result = match acquire() {
         Err(SurfaceError::Lost | SurfaceError::Outdated) => {
             configure();
-            surface.get_current_texture()
+            acquire()
         }
         other => other,
     };
@@ -128,6 +162,134 @@ pub fn acquire(
         Ok(frame) => Ok(Some(frame)),
         Err(SurfaceError::Timeout | SurfaceError::Lost | SurfaceError::Outdated) => Ok(None),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Clamp a surface extent into `[1, cap.max(1)]` on each axis.
+pub fn surface_extent(width: u32, height: u32, cap: u32) -> (u32, u32) {
+    let cap = cap.max(1);
+    (width.clamp(1, cap), height.clamp(1, cap))
+}
+
+/// Presentable attachment sized from [`surface_extent`].
+pub fn surface_config(
+    format: TextureFormat,
+    width: u32,
+    height: u32,
+    cap: u32,
+    alpha_mode: CompositeAlphaMode,
+) -> SurfaceConfiguration {
+    let (width, height) = surface_extent(width, height, cap);
+    SurfaceConfiguration {
+        usage: TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width,
+        height,
+        present_mode: PresentMode::Fifo,
+        desired_maximum_frame_latency: 2,
+        alpha_mode,
+        view_formats: vec![],
+    }
+}
+
+#[cfg(test)]
+mod acquire_tests {
+    use super::*;
+
+    fn sequence<T: Clone>(
+        results: &'static [Result<T, SurfaceError>],
+    ) -> impl FnMut() -> Result<T, SurfaceError> {
+        let mut i = 0;
+        move || {
+            let result = results[i].clone();
+            i += 1;
+            result
+        }
+    }
+
+    #[test]
+    fn lost_then_success() {
+        let mut configured = 0;
+        let got = acquire_result(
+            sequence(&[Err(SurfaceError::Lost), Ok(7u8)]),
+            || configured += 1,
+        );
+        assert_eq!(got, Ok(Some(7)));
+        assert_eq!(configured, 1);
+    }
+
+    #[test]
+    fn outdated_then_repeated_loss() {
+        let mut configured = 0;
+        let got = acquire_result(
+            sequence::<u8>(&[Err(SurfaceError::Outdated), Err(SurfaceError::Lost)]),
+            || configured += 1,
+        );
+        assert_eq!(got, Ok(None));
+        assert_eq!(configured, 1);
+    }
+
+    #[test]
+    fn timeout_skips_and_oom_propagates() {
+        let mut configured = 0;
+        assert_eq!(
+            acquire_result(sequence::<u8>(&[Err(SurfaceError::Timeout)]), || configured += 1),
+            Ok(None)
+        );
+        assert_eq!(
+            acquire_result(
+                sequence::<u8>(&[Err(SurfaceError::OutOfMemory)]),
+                || configured += 1
+            )
+            .map(|_| ()),
+            Err(SurfaceError::OutOfMemory.to_string())
+        );
+        assert_eq!(configured, 0);
+    }
+
+    #[test]
+    fn configure_at_most_once() {
+        let mut configured = 0;
+        assert_eq!(
+            acquire_result(sequence(&[Ok(1u8)]), || configured += 1),
+            Ok(Some(1))
+        );
+        assert_eq!(configured, 0);
+        assert_eq!(
+            acquire_result(
+                sequence::<u8>(&[Err(SurfaceError::Lost), Err(SurfaceError::Outdated)]),
+                || configured += 1
+            ),
+            Ok(None)
+        );
+        assert_eq!(configured, 1);
+    }
+
+    #[test]
+    fn surface_extent_limits() {
+        assert_eq!(surface_extent(0, 0, 8), (1, 1));
+        assert_eq!(surface_extent(9, 10, 8), (8, 8));
+        assert_eq!(surface_extent(3, 4, 8), (3, 4));
+        assert_eq!(surface_extent(0, 100, 0), (1, 1));
+        assert_eq!(surface_extent(5, 5, 1), (1, 1));
+    }
+
+    #[test]
+    fn surface_config_defaults() {
+        let config = surface_config(
+            TextureFormat::Bgra8UnormSrgb,
+            0,
+            4000,
+            2048,
+            CompositeAlphaMode::Opaque,
+        );
+        assert_eq!(config.usage, TextureUsages::RENDER_ATTACHMENT);
+        assert_eq!(config.format, TextureFormat::Bgra8UnormSrgb);
+        assert_eq!((config.width, config.height), (1, 2048));
+        assert_eq!(config.present_mode, PresentMode::Fifo);
+        assert_eq!(config.desired_maximum_frame_latency, 2);
+        assert_eq!(config.alpha_mode, CompositeAlphaMode::Opaque);
+        assert!(config.view_formats.is_empty());
     }
 }
 
@@ -242,4 +404,52 @@ fn translations_filter_reuse_move_and_clear() {
     assert!(!batch.replace(&[f32::INFINITY, 0., 0.]));
     assert!(batch.replace(&vec![0.; 968 * 3]));
     assert_eq!(bytemuck::cast_slice::<_, u8>(&batch.positions).len(), 11616);
+}
+
+/// Attach an externally owned native view, without owning its event loop.
+///
+/// # Safety
+/// On Apple platforms pass a CAMetalLayer. On Android pass an acquired
+/// ANativeWindow. On Windows pass an HWND on its owner thread. The window
+/// must stay live on the render thread until the surface drops.
+#[cfg(any(target_vendor = "apple", target_os = "android", windows))]
+pub unsafe fn native_surface(
+    window: *mut std::ffi::c_void,
+) -> Result<(Instance, Surface<'static>), String> {
+    let window = std::ptr::NonNull::new(window).ok_or("missing native window")?;
+    #[cfg(target_vendor = "apple")]
+    let (backends, target) = (
+        Backends::METAL,
+        SurfaceTargetUnsafe::CoreAnimationLayer(window.as_ptr()),
+    );
+    #[cfg(target_os = "android")]
+    let (backends, target) = (
+        Backends::VULKAN | Backends::GL,
+        SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: rwh::AndroidDisplayHandle::new().into(),
+            raw_window_handle: rwh::AndroidNdkWindowHandle::new(window).into(),
+        },
+    );
+    #[cfg(windows)]
+    let (backends, target) = (
+        Backends::DX12 | Backends::VULKAN,
+        SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: rwh::WindowsDisplayHandle::new().into(),
+            raw_window_handle: rwh::Win32WindowHandle::new(
+                std::num::NonZeroIsize::new(window.as_ptr() as isize).ok_or("missing HWND")?
+            ).into(),
+        },
+    );
+    #[cfg(target_os = "android")]
+    let instance = {
+        // Reinitializing EGL alongside Vulkan for each Android view can leave
+        // a driver descriptor open per surface, even when Vulkan is selected.
+        android::INSTANCE
+            .get_or_init(|| Instance::new(&InstanceDescriptor { backends, ..Default::default() }))
+            .clone()
+    };
+    #[cfg(not(target_os = "android"))]
+    let instance = Instance::new(&InstanceDescriptor { backends, ..Default::default() });
+    let surface = unsafe { instance.create_surface_unsafe(target) }.map_err(|e| e.to_string())?;
+    Ok((instance, surface))
 }

@@ -8,31 +8,31 @@ import test from "node:test";
 import { importAsset, refreshAssets } from "./assets.mjs";
 import { nativeBinary } from "./fixtures/mauri.mjs";
 
-const recipe = await readFile(new URL("../qa/fixtures/frame.forma", import.meta.url), "utf8");
+const recipe = await readFile(new URL("../qa/fixtures/frame.sculta", import.meta.url), "utf8");
 const bin = nativeBinary();
 
 async function project(t) {
-  const dir = await mkdtemp(join(tmpdir(), "engine-forma-test-"));
+  const dir = await mkdtemp(join(tmpdir(), "engine-sculta-test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
 
-test("missing optional Forma gives installation guidance", async (t) => {
+test("missing optional Sculta gives installation guidance", async (t) => {
   const dir = await project(t);
-  const previous = process.env.FORMA;
+  const previous = process.env.SCULTA;
   t.after(() => {
-    if (previous === undefined) delete process.env.FORMA;
-    else process.env.FORMA = previous;
+    if (previous === undefined) delete process.env.SCULTA;
+    else process.env.SCULTA = previous;
   });
-  process.env.FORMA = join(dir, "missing");
-  await writeFile(join(dir, "frame.forma"), recipe);
+  process.env.SCULTA = join(dir, "missing");
+  await writeFile(join(dir, "frame.sculta"), recipe);
   const result = spawnSync(
     bin,
-    ["call", "asset_import", dir, JSON.stringify({ path: "frame.forma" })],
+    ["call", "asset_import", dir, JSON.stringify({ path: "frame.sculta" })],
     { encoding: "utf8", env: process.env },
   );
   assert.notEqual(result.status, 0);
-  assert.match(`${result.stderr}\n${result.stdout}`, /Cannot run/i);
+  assert.match(`${result.stderr}\n${result.stdout}`, /Install the optional Sculta CLI/i);
 });
 
 test("JS refreshAssets rebuilds only when dependency bytes change", async (t) => {
@@ -63,8 +63,8 @@ test("JS refreshAssets rebuilds only when dependency bytes change", async (t) =>
   assert.deepEqual(await readFile(receipt), record);
 });
 
-test("real Forma through MCP, preview, reimport and failure recovery", {
-  skip: !process.env.FORMA && "Set FORMA to the installed executable",
+test("real Sculta through MCP, preview, reimport and failure recovery", {
+  skip: !process.env.SCULTA && "Set SCULTA to the installed executable",
 }, async (t) => {
   const dir = await project(t);
   const child = spawn(bin, ["mcp", dir], { stdio: ["pipe", "pipe", "inherit"] });
@@ -83,13 +83,14 @@ test("real Forma through MCP, preview, reimport and failure recovery", {
     assert.ok(!reply.result.isError, reply.result.content[0].text);
     return reply.result.content;
   }
-  const path = "sources/frame.forma";
+  const path = "sources/frame.sculta";
   await call("write_file", { path, content: recipe });
   assert.equal((await call("read_file", { path }))[0].text, recipe);
   const [text, image] = await call("asset_import", { path, preview: true });
   const first = JSON.parse(text.text);
-  assert.equal(first.metrics.after.triangles, 32);
-  assert.match(first.generator.version, /forma/i);
+  assert.equal(first.metrics.after.triangles, 64);
+  assert.equal(first.generator.name, "sculta");
+  assert.match(first.generator.version, /0\.5\.1/);
   assert.equal(image.mimeType, "image/png");
   assert.equal(Buffer.from(image.data, "base64").subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   const receipt = join(dir, ".engine-imports/frame.json");
@@ -101,7 +102,7 @@ test("real Forma through MCP, preview, reimport and failure recovery", {
   const [updatedText] = await call("asset_import", { path });
   const updated = JSON.parse(updatedText.text);
   assert.notEqual(updated.sha256, first.sha256);
-  assert.equal(updated.metrics.after.triangles, 44);
+  assert.equal(updated.metrics.after.triangles, 76);
   const asset = join(dir, first.asset);
   const before = await readFile(asset), record = await readFile(receipt);
   await call("write_file", {
@@ -114,4 +115,22 @@ test("real Forma through MCP, preview, reimport and failure recovery", {
   assert.deepEqual(await readFile(asset), before);
   assert.deepEqual(await readFile(receipt), record);
   child.stdin.end();
+});
+
+test("JS imports a self-contained Sculta scene and preserves it after a failed refresh", {
+  skip: !process.env.SCULTA && "Set SCULTA to the installed executable",
+}, async (t) => {
+  const dir = await project(t);
+  const path = join(dir, "frame.sculta");
+  await writeFile(path, recipe);
+  const result = await importAsset(dir, path, "frame", { preview: true });
+  assert.equal(result.generator.name, "sculta");
+  assert.match(result.generator.version, /^sculta 0\.5\.1$/);
+  assert.equal(result.metrics.after.triangles, 64);
+  assert.equal(Buffer.from(result.previewPng).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  const asset = join(dir, result.asset);
+  const before = await readFile(asset);
+  await writeFile(path, "broken = box(");
+  await assert.rejects(refreshAssets(dir));
+  assert.deepEqual(await readFile(asset), before);
 });

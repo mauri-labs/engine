@@ -179,7 +179,21 @@ impl ViewTarget {
         };
 
         let view = self.view.clone();
-        let guard = RenderStateGuard::enter(renderer, self);
+        let guard = RenderStateGuard::enter(renderer, self, false);
+        guard.renderer.draw(&view, frame, time).map_err(Error::Draw)
+    }
+
+    /// Draw into this target keeping linear output on non-sRGB formats so a subsequent
+    /// unlit sample in the main forward pass does not double-encode gamma.
+    pub(crate) fn render_linear(
+        &mut self,
+        renderer: &mut Renderer,
+        frame: &Frame,
+        time: f32,
+    ) -> Result<(), Error> {
+        self.ensure_compatible(renderer)?;
+        let view = self.view.clone();
+        let guard = RenderStateGuard::enter(renderer, self, true);
         guard.renderer.draw(&view, frame, time).map_err(Error::Draw)
     }
 
@@ -203,31 +217,43 @@ struct RenderStateGuard<'a> {
     saved_w: u32,
     saved_h: u32,
     saved_depth_store: bool,
+    saved_linear_output: bool,
+    saved_clear_color: Color,
 }
 
 impl<'a> RenderStateGuard<'a> {
-    fn enter(renderer: &'a mut Renderer, target: &'a mut ViewTarget) -> Self {
+    fn enter(renderer: &'a mut Renderer, target: &'a mut ViewTarget, linear_output: bool) -> Self {
         let saved_w = renderer.width;
         let saved_h = renderer.height;
         let saved_depth_store = renderer.depth_attachment_store;
+        let saved_linear_output = renderer.linear_output;
+        let saved_clear_color = renderer.clear_color;
         mem::swap(&mut renderer.depth, &mut target.depth);
         mem::swap(&mut renderer.multisampled, &mut target.multisampled);
         mem::swap(&mut renderer.exposure, &mut target.exposure);
         renderer.width = target.width;
         renderer.height = target.height;
         renderer.depth_attachment_store = target.depth_sample_readable;
+        if linear_output {
+            renderer.linear_output = true;
+            renderer.clear_color = crate::clear_color_for(renderer.format, true);
+        }
         Self {
             renderer,
             target,
             saved_w,
             saved_h,
             saved_depth_store,
+            saved_linear_output,
+            saved_clear_color,
         }
     }
 }
 
 impl Drop for RenderStateGuard<'_> {
     fn drop(&mut self) {
+        self.renderer.linear_output = self.saved_linear_output;
+        self.renderer.clear_color = self.saved_clear_color;
         self.renderer.depth_attachment_store = self.saved_depth_store;
         mem::swap(&mut self.renderer.depth, &mut self.target.depth);
         mem::swap(&mut self.renderer.multisampled, &mut self.target.multisampled);
@@ -615,6 +641,44 @@ mod tests {
             .render(&mut renderer, &Frame::default(), 0.0, None, None)
             .expect("depth target renders cleanly after draw error");
         assert!(!renderer.depth_attachment_store);
+        assert_eq!(renderer.viewport(), (64, 48));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[ignore = "requires GPU"]
+    fn gpu_render_linear_restores_color_state_on_draw_error() {
+        let instance = test_instance();
+        let Ok(mut renderer) = pollster::block_on(Renderer::new(&instance, None, 64, 48)) else {
+            return;
+        };
+        let mut target = ViewTarget::create(&renderer, 20, 16).expect("target");
+        let saved_clear = (
+            renderer.clear_color.r,
+            renderer.clear_color.g,
+            renderer.clear_color.b,
+            renderer.clear_color.a,
+        );
+        let mut missing = entity("missing");
+        missing.asset = Some("missing-linear-error-test.glb".into());
+        let bad_frame = Frame {
+            entities: vec![missing],
+            ..Frame::default()
+        };
+        let err = target
+            .render_linear(&mut renderer, &bad_frame, 0.0)
+            .expect_err("missing renderable must fail draw");
+        assert!(matches!(err, Error::Draw(_)));
+        assert!(!renderer.linear_output);
+        assert_eq!(
+            (
+                renderer.clear_color.r,
+                renderer.clear_color.g,
+                renderer.clear_color.b,
+                renderer.clear_color.a,
+            ),
+            saved_clear
+        );
         assert_eq!(renderer.viewport(), (64, 48));
     }
 }

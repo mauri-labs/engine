@@ -28,6 +28,9 @@ pub use engine_time::{FixedClock,FIXED_SECONDS};
 #[cfg(feature = "streaming")]
 pub use engine_streaming::streaming;
 
+#[cfg(all(feature = "physics", feature = "streaming"))]
+pub mod sector_boxes;
+
 #[cfg(feature = "gpu")]
 pub mod bands;
 #[cfg(feature = "gpu")]
@@ -54,4 +57,4 @@ pub use engine_camera::orbit;
 pub use engine_character::{water,traversal};
 
 #[cfg(feature="walk")]
-pub use engine_interaction::{catalog,reaction,seating,surfaces,vehicle};
+pub use engine_interaction::{catalog,placement,reaction,seating,surfaces,vehicle};

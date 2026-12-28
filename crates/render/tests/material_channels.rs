@@ -160,9 +160,10 @@ fn default_material_and_uniform_layout() {
             [1., 0., 0., -1.],
             [0., 0., 0., 0.],
             [0., 0., 0., 1.],
+            [0.; 4],
         ]
     );
-    assert_eq!(std::mem::size_of_val(&mat.uniform_data()), 64);
+    assert_eq!(std::mem::size_of_val(&mat.uniform_data()), 80);
 }
 
 #[test]
@@ -202,6 +203,7 @@ fn imports_emissive_factor_normal_scale_and_independent_uv_sets() {
             [0.6, 0.2, 0., 0.4],
             [1., 1., 0., 1.],
             [0.25, 0.5, 0.75, 0.35],
+            [0.; 4],
         ]
     );
     let verts = &asset.primitives[0].vertices;
@@ -398,5 +400,32 @@ fn existing_surveyor_asset_keeps_default_material_channels() {
         assert_eq!(mat.base_uv, 0);
         assert_eq!(mat.mr_uv, 0);
         assert_eq!(mat.normal_uv, 0);
+    }
+}
+
+#[test]
+fn imports_clearcoat_without_replacing_the_base_lobe() {
+    let make = |factor: f32| build_glb(None, None, false, json!({
+        "pbrMetallicRoughness": {"roughnessFactor": 0.4, "metallicFactor": 0.1},
+        "extensions": {"KHR_materials_clearcoat": {
+            "clearcoatFactor": factor, "clearcoatRoughnessFactor": 0.2
+        }}
+    }));
+    let mat = Asset::load(&make(0.75)).unwrap().materials[0];
+    assert_eq!(mat.uniform_data()[4], [0.75, 0.2, 0., 0.]);
+    assert_eq!((mat.roughness, mat.metallic), (0.4, 0.1));
+    assert!(Asset::load(&make(2.)).is_err());
+}
+
+#[test]
+fn close_up_normal_mapping_is_opt_in() {
+    for enabled in [true, false] {
+        let glb = build_glb(Some(UV0), None, true, json!({
+            "normalTexture": {"index": 0, "scale": 0.35},
+            "extras": {"stableNormalMap": enabled}
+        }));
+        let material = Asset::load(&glb).unwrap().materials[0];
+        assert_eq!(material.uniform_data()[4][2], enabled as u8 as f32);
+        assert_eq!(material.normal_scale, 0.35);
     }
 }

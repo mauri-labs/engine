@@ -1,6 +1,7 @@
 //! Shared version-one HUD. Hosts provide input, a state snapshot and a final
 //! colour target. Game commands are returned to the host, never executed here.
 pub use egui;
+pub mod text;
 use egui::{Align2, Color32, Context, RichText, Ui, Vec2};
 use egui_wgpu_backend::{RenderPass, ScreenDescriptor};
 use serde::Deserialize;

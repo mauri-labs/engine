@@ -34,7 +34,22 @@ fn execute(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
 }
 
-pub fn convert(p: &Project, path: &str, forma: bool, preview: bool) -> Result<Conversion> {
+fn execute_sculta(cmd: &mut Command) -> Result<String> {
+    execute(cmd).map_err(|err| {
+        if err
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+        {
+            anyhow::anyhow!(
+                "Install the optional Sculta CLI or set SCULTA to its executable. See docs/sculta.md."
+            )
+        } else {
+            err
+        }
+    })
+}
+
+pub fn convert(p: &Project, path: &str, sculta: bool, preview: bool) -> Result<Conversion> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     let out = dir.join("model.glb");
@@ -42,12 +57,12 @@ pub fn convert(p: &Project, path: &str, forma: bool, preview: bool) -> Result<Co
     let mut dependencies = vec![(path.to_string(), sha(&src))];
     let mut generator = None;
     let png = dir.join("preview.png");
-    if forma {
-        let recipe = dir.join("source.forma");
+    if sculta {
+        let recipe = dir.join("source.sculta");
         fs::write(&recipe, &src)?;
-        let tool = std::env::var_os("FORMA").unwrap_or_else(|| "forma".into());
-        let version = execute(Command::new(&tool).arg("--version").current_dir(dir))?;
-        generator = Some(json!({"name":"forma","scope":"scene","version":version}));
+        let tool = std::env::var_os("SCULTA").unwrap_or_else(|| "sculta".into());
+        let version = execute_sculta(Command::new(&tool).arg("--version").current_dir(dir))?;
+        generator = Some(json!({"name":"sculta","scope":"scene","version":version}));
         let mut cmd = Command::new(tool);
         cmd.current_dir(dir)
             .args(["eval", "--strict", "--no-fs", "--scene", "--out"])
@@ -55,7 +70,7 @@ pub fn convert(p: &Project, path: &str, forma: bool, preview: bool) -> Result<Co
         if preview {
             cmd.arg("--render").arg(&png).args(["--size", "512"]);
         }
-        execute(cmd.arg(recipe))?;
+        execute_sculta(cmd.arg(recipe))?;
     } else {
         let app = Path::new("/Applications/Blender.app/Contents/MacOS/Blender");
         let binary = std::env::var_os("BLENDER")

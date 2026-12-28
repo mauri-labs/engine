@@ -240,8 +240,8 @@ export async function importAsset(
   root = await realpath(root);
   filename = await realpath(filename);
   const ext = extname(filename).toLowerCase();
-  if (![".blend", ".glb", ".gltf", ".forma"].includes(ext))
-    throw Error("Supported asset sources: .blend .glb .gltf .forma");
+  if (![".blend", ".glb", ".gltf", ".sculta"].includes(ext))
+    throw Error("Supported asset sources: .blend .glb .gltf .sculta");
   name = name || basename(filename, ext);
   if (!/^[a-zA-Z0-9_-]+$/.test(name))
     throw Error("Asset name must use letters, digits, - or _");
@@ -261,28 +261,28 @@ export async function importAsset(
         : projectRel("assets/" + name + ".glb");
   const dest = await projectPath(root, assetRel);
   await assertAssetUnclaimed(root, assetRel, id);
-  if (preview && ext !== ".forma") throw Error("Model preview requires a .forma recipe");
+  if (preview && ext !== ".sculta") throw Error("Model preview requires a .sculta recipe");
   let model, scratch, generator, previewPng;
   try {
-    if (ext === ".forma") {
+    if (ext === ".sculta") {
       // Only self-contained recipes can be refreshed from a single source hash.
       const source = await readFile(filename);
-      scratch = await mkdtemp(join(tmpdir(), "engine-forma-"));
-      const recipe = join(scratch, "source.forma");
+      scratch = await mkdtemp(join(tmpdir(), "engine-sculta-"));
+      const recipe = join(scratch, "source.sculta");
       const built = join(scratch, "model.glb");
       const png = join(scratch, "preview.png");
       await writeFile(recipe, source);
-      const program = process.env.FORMA || "forma";
+      const program = process.env.SCULTA || "sculta";
       try {
         const version = (await run(program, ["--version"], { quiet: true })).trim();
-        generator = { name: "forma", version, scope: "scene" };
+        generator = { name: "sculta", version, scope: "scene" };
         await run(program, [
           "eval", "--strict", "--no-fs", "--scene", "--out", built,
           ...(preview ? ["--render", png, "--size", "512"] : []), recipe,
         ], { quiet: true });
       } catch (error) {
         if (error.code === "ENOENT")
-          throw Error("Install the optional Forma CLI or set FORMA to its executable. See docs/forma.md.");
+          throw Error("Install the optional Sculta CLI or set SCULTA to its executable. See docs/sculta.md.");
         throw error;
       }
       model = await packModel(built);

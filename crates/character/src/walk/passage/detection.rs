@@ -295,10 +295,9 @@ mod tests {
     }
     fn ready() -> PassageProbe {
         let mut p = PassageProbe::default();
-        assert!(
-            p.update(0, 36, walker(-0.49, 1.), walker(0., 0.), |_, _, _| panic!())
-                .is_none()
-        );
+        assert!(p
+            .update(0, 36, walker(-0.49, 1.), walker(0., 0.), |_, _, _| panic!())
+            .is_none());
         p
     }
     #[test]
@@ -321,26 +320,22 @@ mod tests {
         let b = walker(0., 0.);
         assert!(ready().update(36, 36, a, b, |_, _, _| true).is_none());
         assert!(ready().update(36, 36, a, b, |_, _, p| p[1] < 0.2).is_none());
-        assert!(
-            ready()
-                .update(36, 36, a, b, |_, from, p| from[0] * p[0] > 0.
-                    && p[1].abs() < 0.4)
-                .is_none()
-        );
+        assert!(ready()
+            .update(36, 36, a, b, |_, from, p| from[0] * p[0] > 0.
+                && p[1].abs() < 0.4)
+            .is_none());
     }
     #[test]
     fn a_crowd_is_not_a_corridor() {
-        assert!(
-            ready()
-                .update(
-                    36,
-                    36,
-                    walker(-0.49, 1.),
-                    walker(0., 0.),
-                    |kind, _, to| kind == ProbePath::Width || to[1].abs() < 0.36
-                )
-                .is_none()
-        );
+        assert!(ready()
+            .update(
+                36,
+                36,
+                walker(-0.49, 1.),
+                walker(0., 0.),
+                |kind, _, to| kind == ProbePath::Width || to[1].abs() < 0.36
+            )
+            .is_none());
     }
     #[test]
     fn short_step_and_stable_lane_after_continuous_pressure() {
