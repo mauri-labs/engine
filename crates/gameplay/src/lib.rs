@@ -11,6 +11,7 @@ pub mod mcts;
 pub mod navbake;
 pub mod passage;
 pub mod perception;
+pub mod prediction;
 pub mod routes;
 pub mod steering;
 pub mod trails;

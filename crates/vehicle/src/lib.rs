@@ -13,6 +13,8 @@ pub mod drift;
 #[cfg(feature = "racing")]
 pub mod gearbox;
 #[cfg(feature = "racing")]
+pub mod driver;
+#[cfg(feature = "racing")]
 pub mod camera;
 #[cfg(feature = "racing")]
 pub mod drivers;

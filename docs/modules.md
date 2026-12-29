@@ -8,7 +8,8 @@ workspace resolves its internal dependencies through relative paths.
 | engine-foundation | V3 and environment data shared by lower layers |
 | engine-time | DT and FixedClock. Simulation uses seconds and 60 fixed steps per second. The presentation clock caps catch-up at eight steps. |
 | engine-physics | BodyInput, Physics, collision::StaticCollision. No world, networking or GPU required. Disable default features for schema types alone. |
-| mauri-vehicle | Optional four-wheel dynamics and presets. Enable `physics` for the fixed-ground adapter. |
+| mauri-vehicle | Optional four-wheel dynamics. Enable `physics` for the fixed-ground adapter and `racing` for driver control filtering. |
+| mauri-gameplay | Gameplay rules, speculative branches and visual pose correction. |
 | engine-character | MotorInput → Motor::tick → Motion. SurfaceMotor uses a support callback. PhysicsMotor uses a Kinematics implementation. |
 | engine-navigation | Navigation and height surfaces. Core owns live agents and sends obstacle bounds. |
 | engine-animation | Skeletal animation, transitions, reach and crowd data. GPU support is optional. |
@@ -26,8 +27,8 @@ workspace resolves its internal dependencies through relative paths.
 Supply a unique ID, world coordinates in metres and unit XYZW rotations.
 Each call to Physics::step advances one tick and appends contact transitions.
 A checkpoint captures a complete scene in memory, including constraints and
-sleep state. Consume it with restore at a step boundary. Discard handles from
-the discarded timeline. DynamicBodyState is a per-body pose and velocity
+sleep state. Consume it with `Physics::restore` to rewind or `Checkpoint::into_physics` to
+start an independent branch. Discard handles from the discarded timeline. DynamicBodyState is a per-body pose and velocity
 record. It does not encode scene topology or ownership.
 
 For the surface controller, return None for a blocked axis. Test dynamic
@@ -39,6 +40,20 @@ ticks. See the [tests](../crates/character/src/lib.rs).
 
 Match clients import multiplayer_client::Session from the external
 [Multiplayer SDK](arena.md). Core has no transport feature.
+
+## Branch prediction
+
+Use [BranchPrediction](../crates/gameplay/src/prediction.rs) when a client has
+both an ordered authority solver and a speculative render branch. Advance
+authority before confirming its inputs. On a mismatch, the next projection
+forks the latest committed state and replays the unconfirmed local inputs
+with the latest remote inputs. Supply a solver adapter and visual pose
+layout. The solver adapter owns mutable branch state and event isolation.
+Visual correction only translates poses passed to rendering.
+
+The [kinematic example](../crates/gameplay/examples/branch_prediction.rs)
+recovers from a mismatch with one replayed tick and checks pose continuity.
+Run it with `cargo run --locked -p mauri-gameplay --example branch_prediction`.
 
 ## Vehicle dynamics
 
@@ -74,6 +89,13 @@ Call Physics::step once after processing all chassis.
 Moving surfaces need relative contact velocities and a separate reaction
 model. The game owns the body collider, input mapping, surface data, models,
 tracks and camera. See the [integration tests](../crates/vehicle/tests/physics.rs).
+
+Enable `racing` to use [driver controls](../crates/vehicle/src/driver.rs).
+Keep one Driver per chassis and supply the handling parameters sampled for
+the current speed. The driver filters steering, applies a gearbox and speed
+cap, and ramps braking at the fixed tick. CoastBrake maps a lift-off
+deceleration curve to the wheel brakes from the original pedal sample. The
+consumer supplies class-specific curves and pedal mappings.
 
 ## Verification
 

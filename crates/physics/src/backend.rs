@@ -183,6 +183,13 @@ struct Support {
 /// Opaque handles stay private. Use body states for network transport.
 pub struct Checkpoint(Box<Physics>);
 
+impl Checkpoint {
+    /// Move the captured solver into an independent branch.
+    pub fn into_physics(self) -> Physics {
+        *self.0
+    }
+}
+
 pub struct Physics {
     pipeline: PhysicsPipeline,
     islands: IslandManager,
@@ -227,7 +234,7 @@ impl Physics {
     }
     /// Replace the complete scene. Discard handles acquired after capture.
     pub fn restore(&mut self, checkpoint: Checkpoint) {
-        *self = *checkpoint.0;
+        *self = checkpoint.into_physics();
     }
     pub fn new(g: V3) -> Self {
         Self {
