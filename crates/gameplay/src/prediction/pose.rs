@@ -20,6 +20,8 @@ pub fn translate_xyz(position: &mut [f32; 3], offset: [f32; 3]) {
 /// Bounded translation residual per slot, decayed during rendering.
 pub struct PoseCorrection<const SLOTS: usize> {
     residual: [[f32; 3]; SLOTS],
+    target: [[f32; 3]; SLOTS],
+    direction: [[f32; 3]; SLOTS],
     max_distance: f32,
     decay_seconds: f32,
     correction_speed: Option<f32>,
@@ -33,6 +35,8 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
         Self {
             residual: [[0.; 3]; SLOTS],
             max_distance,
+            target: [[0.; 3]; SLOTS],
+            direction: [[0.; 3]; SLOTS],
             decay_seconds,
             correction_speed: None,
             contacts: Vec::new(),
@@ -69,6 +73,8 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
 
     pub fn clear(&mut self) {
         self.residual.fill([0.; 3]);
+        self.target.fill([0.; 3]);
+        self.direction.fill([0.; 3]);
         self.contacts.clear();
     }
 
@@ -76,18 +82,53 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
     pub fn snap_slot(&mut self, slot: usize) {
         if let Some(residual) = self.residual.get_mut(slot) {
             *residual = [0.; 3];
+            self.target[slot] = [0.; 3];
+            self.direction[slot] = [0.; 3];
         }
+    }
+
+    pub(super) fn set_direction(&mut self, slot: usize, movement: [f32; 3]) {
+        let mag = length(movement);
+        self.direction[slot] = if mag.is_finite() && mag > 1e-5 {
+            scale(movement, mag.recip())
+        } else {
+            [0.; 3]
+        };
+    }
+
+    // A same-tick discrepancy is an interim target, never an instantaneous
+    // translation. It shares the normal speed limit with final reconciliation.
+    pub(super) fn guide(&mut self, slot: usize, offset: [f32; 3]) -> bool {
+        let mag = length2(offset);
+        self.target[slot] =
+            if self.correction_speed.is_some() && mag <= self.max_distance * self.max_distance {
+                offset
+            } else {
+                [0.; 3]
+            };
+        self.target[slot] != [0.; 3]
+    }
+
+    pub(super) fn clear_guides(&mut self) {
+        self.target.fill([0.; 3]);
     }
 
     /// Accumulate small corrections. A teleport or invalid pose clears the
     /// residual for that slot. Missing slots also lose their residual.
     pub fn correct<L: PoseLayout>(&mut self, old: &[L::Pose], new: &[L::Pose]) {
+        self.correct_positions(old.iter().map(L::position), new.iter().map(L::position));
+    }
+
+    pub(super) fn correct_positions(
+        &mut self,
+        old: impl ExactSizeIterator<Item = [f32; 3]>,
+        new: impl ExactSizeIterator<Item = [f32; 3]>,
+    ) {
+        self.clear_guides();
         let count = old.len().min(new.len()).min(SLOTS);
         self.residual[count..].fill([0.; 3]);
         let limit2 = self.max_distance * self.max_distance;
-        for (residual, (old, new)) in self.residual.iter_mut().zip(old.iter().zip(new)) {
-            let before = L::position(old);
-            let after = L::position(new);
+        for (residual, (before, after)) in self.residual.iter_mut().zip(old.zip(new)) {
             let jump = std::array::from_fn(|axis| before[axis] - after[axis]);
             let n2 = length2(jump);
             if !n2.is_finite() || n2 > limit2 {
@@ -138,6 +179,8 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
                     self.max_distance,
                     decay,
                     rate * dt,
+                    self.target[slot],
+                    self.direction[slot],
                 );
                 let spent = length(sub(initial, self.residual[slot]));
                 available[slot] = (speed * dt - spent).max(0.);
@@ -165,8 +208,16 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
 
     fn apply_limited<L: PoseLayout>(&mut self, poses: &mut [L::Pose], dt: f32, speed: f32) {
         let decay = decay_factor(dt, self.decay_seconds);
-        for (residual, pose) in self.residual.iter_mut().zip(poses) {
-            Self::apply_limited_slot::<L>(residual, pose, self.max_distance, decay, speed * dt);
+        for (slot, (residual, pose)) in self.residual.iter_mut().zip(poses).enumerate() {
+            Self::apply_limited_slot::<L>(
+                residual,
+                pose,
+                self.max_distance,
+                decay,
+                speed * dt,
+                self.target[slot],
+                self.direction[slot],
+            );
         }
     }
 
@@ -176,6 +227,8 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
         max_distance: f32,
         decay: f32,
         step: f32,
+        target: [f32; 3],
+        direction: [f32; 3],
     ) {
         let max_move = if step.is_finite() && step > 0. {
             step
@@ -183,29 +236,17 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
             0.
         };
         bound(residual, max_distance);
-        let before = *residual;
-        let mag = length(before);
-        decay_residual(residual, decay);
-        if mag.is_finite() && mag > 0. {
-            let floor = if max_move > 0. {
-                (mag - max_move).max(0.)
-            } else {
-                mag
-            };
-            let after = length(*residual);
-            if !after.is_finite() || after < floor {
-                if floor <= 0. {
-                    *residual = [0.; 3];
-                } else {
-                    let scale = floor / mag;
-                    residual[0] = before[0] * scale;
-                    residual[1] = before[1] * scale;
-                    residual[2] = before[2] * scale;
-                }
-            }
-        } else {
-            *residual = [0.; 3];
+        if *residual == [0.; 3] && target == [0.; 3] {
+            return;
         }
+        let error = sub(target, *residual);
+        // Settle transverse error faster than along-track error. Clamp the
+        // combined vector once, preserving a single budget in every direction.
+        let axial = scale(direction, dot(error, direction));
+        let mut movement = add(scale(error, 1. - decay), scale(axial, decay - decay.sqrt()));
+        bound(&mut movement, max_move);
+        *residual = add(*residual, movement);
+        bound(residual, max_distance);
         if *residual != [0.; 3] {
             L::translate(pose, *residual);
         }
@@ -534,6 +575,22 @@ mod tests {
         let second = apply_slot(&mut correction, [0.5, 0., 0.], 0.);
         assert!((first[0] - 0.).abs() < 1e-6);
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn direction_softens_along_track_without_exceeding_combined_budget() {
+        let mut correction = limited(1.);
+        correction.set_direction(0, [1., 0., 0.]);
+        correction.correct::<Xyz>(&[[0.4, 0.4, 0.]], &[[0.; 3]]);
+        let mut previous = [0.4, 0.4, 0.];
+        for dt in [0., 1. / 120., 1. / 60., 1. / 30.] {
+            let pose = apply_slot(&mut correction, [0.; 3], dt);
+            assert!(separation(previous, pose) <= dt + 1e-6);
+            if dt > 0. {
+                assert!(pose[0] > pose[1] && pose[1] >= 0.);
+            }
+            previous = pose;
+        }
     }
 
     #[test]

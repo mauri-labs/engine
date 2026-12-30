@@ -7,7 +7,10 @@ mod debug;
 mod translation;
 use crate::{BodyInput, BodyKind, Contact, V3};
 use rapier3d::prelude::*;
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 /// World-space dynamic body state at a fixed-tick boundary. Rotation uses XYZW order.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -205,8 +208,9 @@ pub struct Physics {
     // Newly spawned colliders are absent from the bounds index until its next sync.
     unindexed: Vec<ColliderHandle>,
     events: Queue,
-    by_name: HashMap<String, RigidBodyHandle>,
-    names: HashMap<ColliderHandle, String>,
+    // Copy-on-write: checkpoints share these maps until a topology change.
+    by_name: Arc<HashMap<String, RigidBodyHandle>>,
+    names: Arc<HashMap<ColliderHandle, String>>,
     gravity: Vector<f32>,
     supports: HashMap<RigidBodyHandle, Support>,
 }
@@ -226,8 +230,8 @@ impl Physics {
             query: self.query.clone(),
             query_dirty: self.query_dirty,
             unindexed: self.unindexed.clone(),
-            by_name: self.by_name.clone(),
-            names: self.names.clone(),
+            by_name: Arc::clone(&self.by_name),
+            names: Arc::clone(&self.names),
             gravity: self.gravity,
             supports: self.supports.clone(),
         }))
@@ -251,8 +255,8 @@ impl Physics {
             query_dirty: true,
             unindexed: Vec::new(),
             events: Queue::default(),
-            by_name: HashMap::new(),
-            names: HashMap::new(),
+            by_name: Arc::default(),
+            names: Arc::default(),
             gravity: g.into(),
             supports: HashMap::new(),
         }
@@ -344,16 +348,21 @@ impl Physics {
             .colliders
             .insert_with_parent(collider, h, &mut self.bodies);
         self.unindexed.push(c);
-        self.names.insert(c, e.id.to_owned());
-        self.by_name.insert(e.id.to_owned(), h);
+        Arc::make_mut(&mut self.names).insert(c, e.id.to_owned());
+        Arc::make_mut(&mut self.by_name).insert(e.id.to_owned(), h);
         Ok(())
     }
     pub fn remove(&mut self, id: &str) {
-        if let Some(h) = self.by_name.remove(id) {
+        // A missing id must not detach maps shared with a checkpoint.
+        if !self.by_name.contains_key(id) {
+            return;
+        }
+        if let Some(h) = Arc::make_mut(&mut self.by_name).remove(id) {
             self.query_dirty = true;
             self.supports.remove(&h);
+            let names = Arc::make_mut(&mut self.names);
             for c in self.bodies[h].colliders() {
-                self.names.remove(c);
+                names.remove(c);
             }
             self.bodies.remove(
                 h,
@@ -1089,4 +1098,81 @@ impl Physics {
     pub fn detach(&mut self, c: Constraint) -> bool {
         self.impulse.remove(c.0, true).is_some()
     }
+}
+
+#[test]
+fn checkpoint_name_sharing() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Physics>();
+    assert_send_sync::<Checkpoint>();
+
+    let body = crate::Body {
+        kind: BodyKind::Fixed,
+        character: None,
+        collision_layers: u32::MAX,
+        collision_mask: u32::MAX,
+        colliders: None,
+        sensor: false,
+        restitution: 0.,
+        friction: 0.5,
+        velocity: [0.; 3],
+        lock_rotation: false,
+        ccd: false,
+    };
+    let input = |id| BodyInput {
+        id,
+        body: &body,
+        position: [0.; 3],
+        rotation: [0., 0., 0., 1.],
+        scale: [1.; 3],
+        sphere: false,
+    };
+    let shared = |a: &Physics, b: &Physics| {
+        let by_name = Arc::ptr_eq(&a.by_name, &b.by_name);
+        assert_eq!(by_name, Arc::ptr_eq(&a.names, &b.names));
+        by_name
+    };
+    let ids = |p: &Physics| {
+        let mut bodies: Vec<String> = p.by_name.keys().cloned().collect();
+        let mut colliders: Vec<String> = p.names.values().cloned().collect();
+        bodies.sort();
+        colliders.sort();
+        assert_eq!(bodies, colliders);
+        bodies
+    };
+
+    let mut scene = Physics::new([0., -9.81, 0.]);
+    scene.add(input("a")).unwrap();
+    scene.add(input("b")).unwrap();
+    let original = scene.by_name["a"];
+    let saved = scene.checkpoint();
+    let mut fork = scene.checkpoint().into_physics();
+    assert!(shared(&scene, &saved.0) && shared(&scene, &fork));
+
+    fork.remove("missing");
+    assert!(fork.add(input("a")).is_err());
+    assert!(shared(&scene, &fork));
+
+    fork.remove("a");
+    assert!(!shared(&scene, &fork));
+    assert_eq!(ids(&fork), ["b"]);
+    assert_eq!(ids(&scene), ["a", "b"]);
+
+    fork.add(input("a")).unwrap();
+    fork.remove("b");
+    assert_ne!(fork.by_name["a"], original);
+    assert_eq!(scene.by_name["a"], original);
+    assert_eq!(ids(&fork), ["a"]);
+    assert_eq!(ids(&scene), ["a", "b"]);
+
+    scene.add(input("c")).unwrap();
+    assert!(!shared(&scene, &saved.0));
+    assert_eq!(ids(&scene), ["a", "b", "c"]);
+    assert_eq!(ids(&saved.0), ["a", "b"]);
+
+    scene.restore(saved);
+    assert_eq!(ids(&scene), ["a", "b"]);
+    assert_eq!(scene.by_name["a"], original);
+    assert_eq!(scene.names[&scene.bodies[original].colliders()[0]], "a");
+    assert_eq!(ids(&fork), ["a"]);
 }

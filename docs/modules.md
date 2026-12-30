@@ -73,6 +73,33 @@ converges to the exact speculative state. New steps have a separate
 to drain at least one outstanding step per draw. When speed limiting is enabled, decay and all
 contact adjustments share one translation allowance per slot per draw.
 
+Enable `with_checkpoints(stride, capacity)` and provide
+`Simulation::checkpoint` for exact suffix replay. Each saved solver owns
+its mutable state. The cache retains at most `min(capacity, max_pending_ticks)`
+snapshots, separated by at least `stride` ticks at batch boundaries. A
+matching confirmation advances the base. An authority mismatch or explicit
+invalidation evicts all snapshots. For a changed preview, only the latest
+snapshot within the fully matched prefix may be consumed. Physics snapshots
+share body and collider name maps until a topology mutation.
+
+`Simulation::replay_island` may reuse unaffected state from the old endpoint
+only if the adapter can prove independence throughout the complete suffix,
+including contact caches and global rules. The adapter must return false
+without mutation when uncertain. The default always runs the full solver.
+The hook is limited to aligned endpoints and suffixes that fit in one slice.
+
+Return exact pose centers via `Simulation::branch_position` to skip full pose
+extraction on correction. With checkpoints and speed limiting enabled,
+matching old and restored ticks give an early translation target during
+sliced recovery. The visible branch keeps advancing. Longitudinal errors
+decay more slowly than lateral errors within the same total speed cap.
+`reused_ticks`, `island_replays` and `guided_slices` expose the active paths.
+
+For optional remote input projection, feed only confirmed steering, throttle
+and brake axes to `intent::DrivingIntent::observe`. `predict(ahead)` briefly
+extrapolates sustained trends and returns to the confirmed input by tick six.
+Reset on owner changes. The adapter retains all action channels.
+
 The [kinematic example](../crates/gameplay/examples/branch_prediction.rs)
 recovers from a mismatch with one replayed tick and checks pose continuity.
 Run it with `cargo run --locked -p mauri-gameplay --example branch_prediction`.

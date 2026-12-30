@@ -2,6 +2,8 @@
 use std::collections::VecDeque;
 
 mod delay;
+mod history;
+pub mod intent;
 mod pose;
 pub use pose::{translate_xyz, PoseCorrection, PoseLayout};
 
@@ -23,6 +25,31 @@ pub trait Simulation: Sized {
 
     /// Read visual poses in stable slot order.
     fn write_poses(&mut self, out: &mut [<Self::Layout as PoseLayout>::Pose]);
+
+    /// Exact, independent solver state including all mutable caches. Returning
+    /// None disables checkpoint reuse without affecting prediction.
+    fn checkpoint(&mut self) -> Option<Self> {
+        None
+    }
+
+    /// Exact PoseLayout::position at a completed tick without full pose extraction.
+    fn branch_position(&self, _slot: usize) -> Option<[f32; 3]> {
+        None
+    }
+
+    /// Optionally replay an independent interaction island. Called only for a
+    /// changed suffix with a proven common base and a complete previous endpoint.
+    /// Return true only if every affected interaction (including shared caches
+    /// and global game state) was accounted for and the result is equivalent
+    /// to full replay. On uncertainty return false without changing the solver.
+    fn replay_island<'a>(
+        &mut self,
+        _previous: &Self,
+        _frames: impl IntoIterator<Item = &'a [Self::Input]>,
+        _changed_slots: &[usize],
+    ) -> bool {
+        false
+    }
 
     /// Optional authoritative position for detecting discontinuities between
     /// draws. Supply the same world coordinates as PoseLayout::position.
@@ -168,6 +195,23 @@ fn build_frame_without_authority<S: Simulation, const SLOTS: usize>(
 
 type Pose<S> = <<S as Simulation>::Layout as PoseLayout>::Pose;
 
+fn solver_positions<S: Simulation, const N: usize>(solver: &mut S, count: usize) -> [[f32; 3]; N] {
+    let mut points = [[0.; 3]; N];
+    for slot in 0..count {
+        if let Some(point) = solver.branch_position(slot) {
+            points[slot] = point;
+        } else {
+            let mut poses = [S::Layout::EMPTY; N];
+            solver.write_poses(&mut poses[..count]);
+            for (out, pose) in points.iter_mut().zip(&poses[..count]) {
+                *out = S::Layout::position(pose);
+            }
+            break;
+        }
+    }
+    points
+}
+
 /// Budgets of one client prediction session.
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -184,6 +228,7 @@ pub struct Config {
 // until this bounded pass completes, then refresh from current authority.
 struct Restore<S: Simulation> {
     solver: S,
+    tick: u64,
     dirty: bool,
 }
 
@@ -194,6 +239,7 @@ struct Restore<S: Simulation> {
 pub struct BranchPrediction<S: Simulation, const SLOTS: usize> {
     config: Config,
     branch: Option<S>,
+    history: history::History<S, SLOTS>,
     remaining: VecDeque<[S::Input; SLOTS]>,
     sequences: VecDeque<u64>,
     local_sequence: u64,
@@ -219,6 +265,12 @@ pub struct BranchPrediction<S: Simulation, const SLOTS: usize> {
     pub corrections: u32,
     /// Number of speculative ticks replayed after a restore.
     pub replayed: u32,
+    /// Exact prefix steps skipped on cache hits.
+    pub reused_ticks: u64,
+    /// Number of complete suffixes solved by a certified interaction island.
+    pub island_replays: u64,
+    /// Number of replay slices that produced aligned visual guidance.
+    pub guided_slices: u64,
 }
 
 impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
@@ -231,6 +283,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         Self {
             config,
             branch: None,
+            history: history::History::new(),
             remaining: VecDeque::new(),
             sequences: VecDeque::new(),
             local_sequence: 0,
@@ -254,6 +307,9 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             delay: delay::DelayState::new(),
             corrections: 0,
             replayed: 0,
+            reused_ticks: 0,
+            island_replays: 0,
+            guided_slices: 0,
         }
     }
 
@@ -359,6 +415,15 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         self.invalid
     }
 
+    /// Cache exact completed states at batch boundaries at least stride ticks
+    /// apart. Also sample positions for early, tick-aligned visual correction.
+    pub fn with_checkpoints(mut self, stride: usize, capacity: usize) -> Self {
+        assert!(stride > 0 && capacity > 0);
+        self.history
+            .configure(stride, capacity.min(self.config.max_pending_ticks));
+        self
+    }
+
     /// Limit restored solver steps per projection, independently of new ticks.
     /// Until caught up, the visible solver continues taking new steps.
     pub fn with_replay_budget(mut self, ticks: usize) -> Self {
@@ -425,10 +490,12 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             return;
         }
         if self.roster != 0 && self.roster != count {
+            self.history.diverge();
             self.invalid = true;
             return;
         }
 
+        self.history.confirm();
         self.roster = count;
         self.confirmed = [S::Input::default(); SLOTS];
         self.confirmed[..count].copy_from_slice(inputs);
@@ -449,9 +516,11 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             // authority if the speculative and canonical timelines differ.
             while self.sequences.front().is_some_and(|&seq| seq < ack) {
                 self.pop_pending();
+                self.history.diverge();
                 self.invalid = true;
             }
             if self.sequences.front().is_some_and(|&seq| seq > ack) {
+                self.history.diverge();
                 self.invalid = true;
                 return;
             }
@@ -465,6 +534,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
                 .pop_pending()
                 .is_some_and(|frame| frame[..count] == *inputs)
         {
+            self.history.diverge();
             self.invalid = true;
         }
     }
@@ -494,6 +564,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
                             None,
                             self.config.max_lead_ticks,
                         );
+                        self.history.diverge();
                         self.invalid = true;
                         return;
                     }
@@ -522,6 +593,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             .pop_pending()
             .is_some_and(|frame| frame[..count] == *inputs);
         if !matched {
+            self.history.diverge();
             self.invalid = true;
         }
         if let Some((_, confirmed_local)) = local {
@@ -536,6 +608,8 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
 
     /// Mark an existing branch stale without consuming an authority frame.
     pub fn invalidate(&mut self) {
+        self.history.reset();
+        self.smoothing.clear_guides();
         self.invalid |= self.branch().is_some();
         self.restore = None;
         self.restore_frames.clear();
@@ -543,6 +617,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
 
     /// Suspend projection, retaining the latest confirmation and counters.
     pub fn clear_projection(&mut self) {
+        self.history.reset();
         self.branch = None;
         self.remaining.clear();
         self.sequences.clear();
@@ -606,7 +681,15 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         );
         let branch = self.branch.as_mut()?;
         branch.advance([&frame[..count]]);
+        self.history.visible += 1;
+        self.history.sample(
+            branch,
+            count,
+            self.config.max_pending_ticks,
+            &mut self.smoothing,
+        );
         if at_cap {
+            self.history.diverge();
             *self.sequences.back_mut().expect("pending sequence") = self.local_sequence;
             *self.remaining.back_mut().expect("pending queue is at cap") = frame;
             self.invalid = true;
@@ -730,13 +813,17 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
                 self.restore = None;
                 self.restore_frames.clear();
                 self.branch = None;
+                self.history.reset();
+                self.smoothing.clear_guides();
                 self.corrections += 1;
             } else if let Some(restore) = &mut self.restore {
                 restore.dirty = true;
             } else {
                 self.stale_remote = [None; SLOTS];
+                let mut common = pending;
+                let mut changed = [false; SLOTS];
                 for (idx, frame) in self.remaining.iter_mut().enumerate() {
-                    *frame = build_frame_with_authority::<S, SLOTS>(
+                    let next = build_frame_with_authority::<S, SLOTS>(
                         authority,
                         &self.confirmed,
                         &self.remote_previews,
@@ -746,41 +833,102 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
                         frame[slot],
                         idx,
                     );
+                    for i in 0..count {
+                        if frame[i] != next[i] {
+                            common = common.min(idx);
+                            changed[i] = true;
+                        }
+                    }
+                    *frame = next;
                 }
-                self.restore_frames.extend(self.remaining.iter().copied());
+                let (skip, mut solver) = self
+                    .history
+                    .take_prefix(common)
+                    .unwrap_or_else(|| (0, S::fork(authority)));
+                self.reused_ticks += skip as u64;
+                self.restore_frames
+                    .extend(self.remaining.iter().skip(skip).copied());
+                let mut tick = self.history.committed + skip as u64;
+                if self.history.aligned
+                    && common < pending
+                    && self.restore_frames.len() <= self.replay_budget
+                {
+                    if let Some(previous) = self.branch.as_ref() {
+                        let mut slots = [0; SLOTS];
+                        let mut n = 0;
+                        for (slot, affected) in changed.iter().enumerate().take(count) {
+                            if *affected {
+                                slots[n] = slot;
+                                n += 1;
+                            }
+                        }
+                        if solver.replay_island(
+                            previous,
+                            self.restore_frames.iter().map(|f| &f[..count]),
+                            &slots[..n],
+                        ) {
+                            self.island_replays += 1;
+                            self.replayed += self.restore_frames.len() as u32;
+                            tick += self.restore_frames.len() as u64;
+                            self.restore_frames.clear();
+                        }
+                    }
+                }
                 self.restore = Some(Restore {
-                    solver: S::fork(authority),
+                    solver,
+                    tick,
                     dirty: false,
                 });
             }
         }
         if let Some(restore) = &mut self.restore {
             let steps = self.restore_frames.len().min(self.replay_budget);
-            restore.solver.advance(
-                self.restore_frames
-                    .iter()
-                    .take(steps)
-                    .map(|frame| &frame[..count]),
-            );
+            if steps > 0 {
+                restore.solver.advance(
+                    self.restore_frames
+                        .iter()
+                        .take(steps)
+                        .map(|frame| &frame[..count]),
+                );
+                restore.tick += steps as u64;
+            }
             self.restore_frames.drain(..steps);
             self.replayed += steps as u32;
             if self.restore_frames.is_empty() {
                 let mut restore = self.restore.take().unwrap();
                 if let Some(branch) = self.branch.as_mut() {
-                    let mut old = [S::Layout::EMPTY; SLOTS];
-                    let mut corrected = [S::Layout::EMPTY; SLOTS];
-                    branch.write_poses(&mut old[..count]);
-                    restore.solver.write_poses(&mut corrected[..count]);
-                    self.smoothing
-                        .correct::<S::Layout>(&old[..count], &corrected[..count]);
+                    let old = solver_positions::<S, SLOTS>(branch, count);
+                    let corrected = solver_positions::<S, SLOTS>(&mut restore.solver, count);
+                    self.smoothing.correct_positions(
+                        old.into_iter().take(count),
+                        corrected.into_iter().take(count),
+                    );
                     self.corrections += 1;
                 }
+                self.history.visible = restore.tick;
+                self.history.aligned = !restore.dirty;
+                self.history.sample(
+                    &restore.solver,
+                    count,
+                    self.config.max_pending_ticks,
+                    &mut self.smoothing,
+                );
                 self.branch = Some(restore.solver);
                 self.invalid = restore.dirty;
+            } else if self.branch.is_some() && !restore.dirty {
+                if self
+                    .history
+                    .guide(&restore.solver, restore.tick, count, &mut self.smoothing)
+                {
+                    self.guided_slices += 1;
+                }
+                self.history.checkpoint(&mut restore.solver, restore.tick);
             }
         }
         if self.branch.is_none() && self.restore.is_none() {
             self.branch = Some(S::fork(authority));
+            self.history.visible = self.history.committed;
+            self.history.aligned = true;
         }
 
         let added = desired - pending;
@@ -813,6 +961,16 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
                 .skip(pending)
                 .map(|frame| &frame[..count]),
         );
+        self.history.visible += added as u64;
+        self.history.sample(
+            branch,
+            count,
+            self.config.max_pending_ticks,
+            &mut self.smoothing,
+        );
+        if self.restore.is_none() && self.history.aligned {
+            self.history.checkpoint(branch, self.history.visible);
+        }
         Some(desired)
     }
 
