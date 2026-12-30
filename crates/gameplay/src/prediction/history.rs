@@ -7,6 +7,7 @@ type Positions<const N: usize> = [Option<[f32; 3]>; N];
 pub(super) struct History<S, const N: usize> {
     snapshots: VecDeque<(u64, S)>,
     samples: VecDeque<(u64, Positions<N>)>,
+    sampling: bool,
     stride: u64,
     capacity: usize,
     pub committed: u64,
@@ -19,6 +20,7 @@ impl<S: Simulation, const N: usize> History<S, N> {
         Self {
             snapshots: VecDeque::new(),
             samples: VecDeque::new(),
+            sampling: false,
             stride: 0,
             capacity: 0,
             committed: 0,
@@ -28,6 +30,10 @@ impl<S: Simulation, const N: usize> History<S, N> {
     }
 
     pub fn configure(&mut self, stride: usize, capacity: usize) {
+        if self.sampling && self.stride == stride as u64 && self.capacity == capacity {
+            return;
+        }
+        self.sampling = true;
         self.stride = stride as u64;
         self.capacity = capacity;
         self.snapshots.clear();
@@ -90,7 +96,7 @@ impl<S: Simulation, const N: usize> History<S, N> {
         limit: usize,
         correction: &mut PoseCorrection<N>,
     ) {
-        if self.capacity == 0 {
+        if !self.sampling {
             return;
         }
         let positions = std::array::from_fn(|slot| {
@@ -334,10 +340,12 @@ mod tests {
             x: [0; 8],
             coupled: false,
         };
-        let mut pred = prediction().with_checkpoints(4, 4);
+        let mut pred = prediction().with_checkpoints(0, 0);
         for _ in 0..6 {
             pred.project(&auth, 8, 0, 1, 0., 24);
         }
+        assert!(pred.history.snapshots.is_empty());
+        pred.configure_checkpoints(4, 4);
         pred.preview_remote(0, 3, 0, 24, 5);
         let mut last = 0.;
         for slice in 1..=3 {

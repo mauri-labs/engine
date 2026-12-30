@@ -418,10 +418,16 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
     /// Cache exact completed states at batch boundaries at least stride ticks
     /// apart. Also sample positions for early, tick-aligned visual correction.
     pub fn with_checkpoints(mut self, stride: usize, capacity: usize) -> Self {
-        assert!(stride > 0 && capacity > 0);
+        self.configure_checkpoints(stride, capacity);
+        self
+    }
+
+    /// Switch snapshot retention at runtime without resetting projection.
+    /// Zero capacity retains only cheap aligned pose samples.
+    pub fn configure_checkpoints(&mut self, stride: usize, capacity: usize) {
+        assert!(stride > 0 || capacity == 0);
         self.history
             .configure(stride, capacity.min(self.config.max_pending_ticks));
-        self
     }
 
     /// Limit restored solver steps per projection, independently of new ticks.

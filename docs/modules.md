@@ -73,7 +73,8 @@ converges to the exact speculative state. New steps have a separate
 to drain at least one outstanding step per draw. When speed limiting is enabled, decay and all
 contact adjustments share one translation allowance per slot per draw.
 
-Enable `with_checkpoints(stride, capacity)` and provide
+Use `with_checkpoints(0, 0)` for pose sampling without solver copies.
+Enable `configure_checkpoints(stride, capacity)` when previews arrive and provide
 `Simulation::checkpoint` for exact suffix replay. Each saved solver owns
 its mutable state. The cache retains at most `min(capacity, max_pending_ticks)`
 snapshots, separated by at least `stride` ticks at batch boundaries. A
