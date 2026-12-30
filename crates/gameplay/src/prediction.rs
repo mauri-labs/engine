@@ -99,6 +99,24 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         self
     }
 
+    /// Cap visual catch-up toward the raw pose after collision replay.
+    ///
+    /// Default sessions keep the previous same-tick correction. The opt-in
+    /// limit decays the residual before translating, preserves residual
+    /// direction, and moves at most `units_per_second * dt` toward the raw
+    /// pose. Jumps above `teleport_distance` still snap. `units_per_second`
+    /// must be finite and greater than zero.
+    pub fn with_correction_speed(mut self, units_per_second: f32) -> Self {
+        assert!(units_per_second.is_finite() && units_per_second > 0.);
+        self.smoothing = self.smoothing.with_correction_speed(units_per_second);
+        self
+    }
+
+    /// Clear the visual residual for one slot so the next render uses the raw pose.
+    pub fn snap_slot(&mut self, slot: usize) {
+        self.smoothing.snap_slot(slot);
+    }
+
     pub fn branch(&self) -> Option<&S> {
         self.branch.as_ref()
     }
