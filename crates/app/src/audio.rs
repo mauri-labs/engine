@@ -220,63 +220,61 @@ impl Mixer {
     /// Fill `output` with interleaved stereo frames at 48 kHz.
     pub fn render(&mut self, output: &mut [f32]) {
         output.fill(0.0);
-        let frames = output.len() / 2;
-        for frame in 0..frames {
-            let mut left = 0.0;
-            let mut right = 0.0;
-            for voice in self.loops.values_mut() {
-                mix_voice(voice, &mut left, &mut right);
-            }
-            for voice in &mut self.shots {
-                mix_voice(voice, &mut left, &mut right);
-            }
-            output[frame * 2] = left;
-            output[frame * 2 + 1] = right;
+        // Walk the voice tables once. Contributions to each frame still
+        // arrive in the original order (loops, then shots).
+        for voice in self.loops.values_mut().chain(&mut self.shots) {
+            mix_block(voice, output);
         }
         self.shots
             .retain(|voice| voice.pos < voice.clip.frames as f64);
     }
 }
 
-fn mix_voice(voice: &mut Voice, left: &mut f32, right: &mut f32) {
-    let frames = voice.clip.frames;
-    if frames == 0 {
-        return;
-    }
-    if !voice.looping && voice.pos >= frames as f64 {
-        return;
-    }
-    voice.gain += (voice.target_gain - voice.gain) * SMOOTH;
-    voice.pan += (voice.target_pan - voice.pan) * SMOOTH;
-    voice.rate += (voice.target_rate - voice.rate) * SMOOTH;
-    let (src_l, src_r) = sample_clip(&voice.clip, voice.pos, voice.looping);
-    let pan = voice.pan.clamp(-1.0, 1.0);
-    let gain_l = voice.gain * (1.0 - pan.max(0.0));
-    let gain_r = voice.gain * (1.0 + pan.min(0.0));
-    let mut sample_l = src_l * gain_l;
-    let mut sample_r = src_r * gain_r;
-    voice.eq.process(&mut sample_l, &mut sample_r);
-    *left += sample_l;
-    *right += sample_r;
-    let step = (voice.clip.sample_rate as f64 / OUTPUT_RATE) * f64::from(voice.rate.max(0.0));
-    voice.pos += step;
-    if voice.looping && frames > 0 {
-        voice.pos = voice.pos.rem_euclid(frames as f64);
+fn mix_block(voice: &mut Voice, output: &mut [f32]) {
+    let frames = voice.clip.frames as f64;
+    let ratio = voice.clip.sample_rate as f64 / OUTPUT_RATE;
+    let silent = voice.gain == 0.0 && voice.target_gain == 0.0 && voice.eq.at_rest();
+    let filtered = voice.eq.lowpass_on || voice.eq.peak_on.contains(&true);
+    for stereo in output.chunks_exact_mut(2) {
+        if voice.pos >= frames {
+            break;
+        }
+        voice.pan += (voice.target_pan - voice.pan) * SMOOTH;
+        voice.rate += (voice.target_rate - voice.rate) * SMOOTH;
+        // Zero gain alone does not imply silence while filters ring out.
+        // Always slew pan/rate and advance phase sample by sample, even muted.
+        if !silent {
+            voice.gain += (voice.target_gain - voice.gain) * SMOOTH;
+            let (src_l, src_r) = sample_clip(&voice.clip, voice.pos, voice.looping);
+            let pan = voice.pan.clamp(-1.0, 1.0);
+            let gain_l = voice.gain * (1.0 - pan.max(0.0));
+            let gain_r = voice.gain * (1.0 + pan.min(0.0));
+            let mut left = finite_or_zero(src_l * gain_l);
+            let mut right = finite_or_zero(src_r * gain_r);
+            if filtered {
+                voice.eq.process(&mut left, &mut right);
+            }
+            stereo[0] += left;
+            stereo[1] += right;
+        }
+        voice.pos += ratio * f64::from(voice.rate.max(0.0));
+        if voice.looping && voice.pos >= frames {
+            voice.pos = voice.pos.rem_euclid(frames);
+        }
     }
 }
 
 fn sample_clip(clip: &Clip, pos: f64, looping: bool) -> (f32, f32) {
+    // The caller keeps phase in [0, frames), so truncation equals floor.
     let frames = clip.frames;
-    if frames == 0 {
-        return (0.0, 0.0);
-    }
-    let i0 = pos.floor() as usize;
-    if i0 >= frames {
-        return (0.0, 0.0);
-    }
+    let i0 = pos as usize;
     let frac = (pos - i0 as f64) as f32;
     let (l0, r0) = frame(clip, i0);
-    let i1 = if looping { (i0 + 1) % frames } else { i0 + 1 };
+    let i1 = if looping && i0 + 1 == frames {
+        0
+    } else {
+        i0 + 1
+    };
     let (l1, r1) = if i1 < frames {
         frame(clip, i1)
     } else {
@@ -417,7 +415,8 @@ impl Biquad {
     }
 
     fn process(&self, input: f32, state: &mut BiquadState) -> f32 {
-        let x = finite_or_zero(input);
+        // Input was sanitized at the mixer boundary or by the prior stage.
+        let x = input;
         let y = self.b0 * x + state.z1;
         state.z1 = self.b1 * x - self.a1 * y + state.z2;
         state.z2 = self.b2 * x - self.a2 * y;
@@ -470,9 +469,16 @@ impl Equalizer {
         }
     }
 
+    fn at_rest(&self) -> bool {
+        self.left
+            .iter()
+            .chain(&self.right)
+            .all(|s| s.z1 == 0.0 && s.z2 == 0.0)
+    }
+
     fn process(&mut self, left: &mut f32, right: &mut f32) {
-        let mut sample_l = finite_or_zero(*left);
-        let mut sample_r = finite_or_zero(*right);
+        let mut sample_l = *left;
+        let mut sample_r = *right;
         if self.lowpass_on {
             sample_l = self.lowpass.process(sample_l, &mut self.left[0]);
             sample_r = self.lowpass.process(sample_r, &mut self.right[0]);
@@ -484,8 +490,8 @@ impl Equalizer {
                 sample_r = self.peaks[index].process(sample_r, &mut self.right[slot]);
             }
         }
-        *left = finite_or_zero(sample_l);
-        *right = finite_or_zero(sample_r);
+        *left = sample_l;
+        *right = sample_r;
     }
 }
 
@@ -590,6 +596,48 @@ mod tests {
 
     fn channel_energy(buf: &[f32], channel: usize) -> f32 {
         buf.iter().skip(channel).step_by(2).map(|s| s * s).sum()
+    }
+
+    #[test]
+    fn muted_loop_resumes_with_exact_phase_pan_and_rate() {
+        let mut mixer = Mixer::default();
+        mixer
+            .insert("tiny", &wav_pcm16(1, 192_000, &[1000, 2000, -3000]))
+            .unwrap();
+        mixer.voice(1, "tiny", 0., -0.5, 8.);
+        mixer.voice(1, "tiny", 0., 0.6, 0.75);
+        let mut out = [1.; 513];
+        mixer.render(&mut out);
+        assert!(out.iter().all(|&sample| sample == 0.));
+        let (mut pan, mut rate, mut pos) = (-0.5f32, 8f32, 0f64);
+        for _ in 0..256 {
+            pan += (0.6 - pan) * SMOOTH;
+            rate += (0.75 - rate) * SMOOTH;
+            pos = (pos + 4. * f64::from(rate)).rem_euclid(3.);
+        }
+        let muted = &mixer.loops[&1];
+        assert_eq!((muted.pan, muted.rate, muted.pos), (pan, rate, pos));
+        mixer.voice(1, "tiny", 1., 0.6, 0.75);
+        mixer.render(&mut out);
+        assert!(energy(&out) > 0.);
+    }
+
+    #[test]
+    fn zero_gain_preserves_filter_tail_and_one_shot_end() {
+        let mut mixer = Mixer::default();
+        let wav = wav_pcm16(1, 48_000, &[20000]);
+        mixer.insert("pulse", &wav).unwrap();
+        mixer.insert("next", &wav).unwrap();
+        mixer.voice(1, "pulse", 1., 0., 1.);
+        mixer.equalize(1, 1000., &[(500., 1., 3.)]);
+        mixer.render(&mut [0.; 2]);
+        // A key change starts with zero gain but retains the previous EQ.
+        mixer.voice(1, "next", 0., 0., 1.);
+        mixer.play("pulse", 0., 0., 1.);
+        let mut tail = [0.; 64];
+        mixer.render(&mut tail);
+        assert!(energy(&tail) > 0.);
+        assert!(mixer.shots.is_empty());
     }
 
     #[test]
@@ -955,5 +1003,57 @@ mod tests {
         mixer.equalize(2, f32::INFINITY, &[(f32::NAN, 0.0, 99.0)]);
         mixer.render(&mut out);
         assert!(out.iter().all(|s| s.is_finite()));
+    }
+}
+#[cfg(test)]
+mod cpu {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    #[test]
+    #[ignore = "release timing probe for 800-frame layered audio buffers"]
+    fn layered_mixer_cpu() {
+        let mut mixer = Mixer::default();
+        let frames = 4093;
+        let clip = Clip {
+            samples: (0..frames * 2)
+                .map(|i| ((i * 1543 % 997) as f32 - 500.) / 1024.)
+                .collect(),
+            frames,
+            sample_rate: 44100,
+        };
+        mixer.clips.insert("bank".into(), Arc::new(clip));
+        let mut pcm = [0.; 1600];
+        for active in [4, 22] {
+            mixer.clear();
+            for i in 0..22 {
+                mixer.voice(
+                    i,
+                    "bank",
+                    if i < active { 0.08 } else { 0. },
+                    0.,
+                    0.8 + i as f32 * 0.01,
+                );
+                if i < 12 {
+                    mixer.equalize(
+                        i,
+                        4500.,
+                        &[(300., 0.7, 3.), (1100., 1., -4.), (3400., 2., 6.)],
+                    );
+                }
+            }
+            mixer.equalize(12, 10000., &[]);
+            mixer.render(&mut pcm);
+            let start = Instant::now();
+            for i in 0..300 {
+                mixer.voice(0, "bank", 0.05 + (i % 10) as f32 * 0.003, 0.1, 0.97);
+                mixer.render(black_box(&mut pcm));
+                black_box(&pcm);
+            }
+            eprintln!(
+                "active={active} us={:.2}",
+                start.elapsed().as_secs_f64() * 1e6 / 300.
+            );
+        }
     }
 }
