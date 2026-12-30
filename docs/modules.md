@@ -51,6 +51,21 @@ with the latest remote inputs. Supply a solver adapter and visual pose
 layout. The solver adapter owns mutable branch state and event isolation.
 Visual correction only translates poses passed to rendering.
 
+Override `Simulation::merge_preview` to preserve authoritative channels
+absent from remote previews. For sequenced commands, call `note_local_sequence`
+before projecting or advancing the input, then `confirm_sequenced` with one
+cumulative applied ID per seat on each ordered authority tick. Zero means
+no command yet. Reset with `clear_projection` when the generation changes.
+A repeated acknowledgment consumes at most one held tick with that ID and
+leaves later commands queued, even if their controls are identical.
+
+Use `with_replay_budget` to bound solver replay per draw. The visible branch
+is `pending() - replay_backlog()` ticks ahead after projection. Divergence
+restarts the restore from current authority. Matching confirmations move the
+cursor without repeating completed work. New steps have a separate
+`max_new_ticks_per_draw` budget. When speed limiting is enabled, decay and all
+contact adjustments share one translation allowance per slot per draw.
+
 The [kinematic example](../crates/gameplay/examples/branch_prediction.rs)
 recovers from a mismatch with one replayed tick and checks pose continuity.
 Run it with `cargo run --locked -p mauri-gameplay --example branch_prediction`.

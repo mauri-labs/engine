@@ -113,8 +113,39 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
         for (slot, pose) in poses.iter().enumerate().take(count) {
             raw[slot] = L::position(pose);
         }
-        self.apply_independent::<L>(poses, dt);
-        self.reconcile_contacts::<L>(poses, &raw, count, dt);
+        let mut available = [f32::INFINITY; SLOTS];
+        if let Some(speed) = self.correction_speed {
+            // Reserve part of each participating slot's allowance for the
+            // contact solve. All links and passes share the unused balance.
+            let mut paired = [false; SLOTS];
+            for &(a, b) in &self.contacts {
+                if a >= count || b >= count {
+                    continue;
+                }
+                let distance_sq = length2(sub(raw[a], raw[b]));
+                if distance_sq > 1e-12 && distance_sq <= self.max_distance * self.max_distance {
+                    paired[a] = true;
+                    paired[b] = true;
+                }
+            }
+            let decay = decay_factor(dt, self.decay_seconds);
+            for (slot, pose) in poses.iter_mut().take(count).enumerate() {
+                let initial = self.residual[slot];
+                let rate = if paired[slot] { speed * 0.5 } else { speed };
+                Self::apply_limited_slot::<L>(
+                    &mut self.residual[slot],
+                    pose,
+                    self.max_distance,
+                    decay,
+                    rate * dt,
+                );
+                let spent = length(sub(initial, self.residual[slot]));
+                available[slot] = (speed * dt - spent).max(0.);
+            }
+        } else {
+            self.apply_independent::<L>(poses, dt);
+        }
+        self.reconcile_contacts::<L>(poses, &raw, count, dt, available);
     }
 
     fn apply_independent<L: PoseLayout>(&mut self, poses: &mut [L::Pose], dt: f32) {
@@ -133,46 +164,50 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
     }
 
     fn apply_limited<L: PoseLayout>(&mut self, poses: &mut [L::Pose], dt: f32, speed: f32) {
-        let dt_ok = dt.is_finite() && dt > 0.;
         let decay = decay_factor(dt, self.decay_seconds);
-        let max_move = if dt_ok {
-            let step = speed * dt;
-            if step.is_finite() && step > 0. {
-                step
-            } else {
-                0.
-            }
+        for (residual, pose) in self.residual.iter_mut().zip(poses) {
+            Self::apply_limited_slot::<L>(residual, pose, self.max_distance, decay, speed * dt);
+        }
+    }
+
+    fn apply_limited_slot<L: PoseLayout>(
+        residual: &mut [f32; 3],
+        pose: &mut L::Pose,
+        max_distance: f32,
+        decay: f32,
+        step: f32,
+    ) {
+        let max_move = if step.is_finite() && step > 0. {
+            step
         } else {
             0.
         };
-        for (residual, pose) in self.residual.iter_mut().zip(poses) {
-            bound(residual, self.max_distance);
-            let before = *residual;
-            let mag = length(before);
-            decay_residual(residual, decay);
-            if mag.is_finite() && mag > 0. {
-                let floor = if max_move > 0. {
-                    (mag - max_move).max(0.)
-                } else {
-                    mag
-                };
-                let after = length(*residual);
-                if !after.is_finite() || after < floor {
-                    if floor <= 0. {
-                        *residual = [0.; 3];
-                    } else {
-                        let scale = floor / mag;
-                        residual[0] = before[0] * scale;
-                        residual[1] = before[1] * scale;
-                        residual[2] = before[2] * scale;
-                    }
-                }
+        bound(residual, max_distance);
+        let before = *residual;
+        let mag = length(before);
+        decay_residual(residual, decay);
+        if mag.is_finite() && mag > 0. {
+            let floor = if max_move > 0. {
+                (mag - max_move).max(0.)
             } else {
-                *residual = [0.; 3];
+                mag
+            };
+            let after = length(*residual);
+            if !after.is_finite() || after < floor {
+                if floor <= 0. {
+                    *residual = [0.; 3];
+                } else {
+                    let scale = floor / mag;
+                    residual[0] = before[0] * scale;
+                    residual[1] = before[1] * scale;
+                    residual[2] = before[2] * scale;
+                }
             }
-            if *residual != [0.; 3] {
-                L::translate(pose, *residual);
-            }
+        } else {
+            *residual = [0.; 3];
+        }
+        if *residual != [0.; 3] {
+            L::translate(pose, *residual);
         }
     }
 
@@ -182,6 +217,7 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
         raw: &[[f32; 3]; SLOTS],
         count: usize,
         dt: f32,
+        mut budget: [f32; SLOTS],
     ) {
         if count == 0 || !(dt.is_finite() && dt > 0.) {
             return;
@@ -199,9 +235,8 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
             before[slot] = shown[slot];
         }
 
-        let mut budget = [0.; SLOTS];
         for slot in 0..count {
-            budget[slot] = self.slot_budget(shown[slot], dt);
+            budget[slot] = budget[slot].min(self.slot_budget(shown[slot], dt));
         }
 
         let passes = SLOTS.max(2);
@@ -260,11 +295,7 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
         if dist > self.max_distance {
             return;
         }
-        let n = [
-            normal[0] / dist,
-            normal[1] / dist,
-            normal[2] / dist,
-        ];
+        let n = [normal[0] / dist, normal[1] / dist, normal[2] / dist];
         let error = dot(sub(shown[b], shown[a]), n);
         if !error.is_finite() || error.abs() < 1e-6 {
             return;
@@ -495,7 +526,10 @@ mod tests {
     #[test]
     fn dt_zero_holds_the_corrected_pose() {
         let mut correction = limited(3.);
-        correction.correct::<Xyz>(&[[0., 0., 0.], [2., 0., 0.]], &[[0.5, 0., 0.], [2., 0., 0.]]);
+        correction.correct::<Xyz>(
+            &[[0., 0., 0.], [2., 0., 0.]],
+            &[[0.5, 0., 0.], [2., 0., 0.]],
+        );
         let first = apply_slot(&mut correction, [0.5, 0., 0.], 0.);
         let second = apply_slot(&mut correction, [0.5, 0., 0.], 0.);
         assert!((first[0] - 0.).abs() < 1e-6);
@@ -632,7 +666,7 @@ mod tests {
             correction.apply::<Xyz>(&mut poses, dt);
             for slot in 0..2 {
                 let moved = separation(prev[slot], poses[slot]);
-                assert!(moved <= max_step + 0.05);
+                assert!(moved <= max_step, "slot {slot} moved {moved} > {max_step}");
             }
             prev = poses;
         }
@@ -664,9 +698,14 @@ mod tests {
         correction.apply::<Xyz>(&mut first, 1. / 60.);
         let first_ab = ((first[1][0] - first[0][0]).abs() - 1.).abs();
         let first_bc = ((first[2][0] - first[1][0]).abs() - 1.).abs();
+        let mut previous = first;
         for _ in 0..50 {
             let mut poses = raw;
             correction.apply::<Xyz>(&mut poses, 1. / 60.);
+            for slot in 0..3 {
+                assert!(separation(previous[slot], poses[slot]) <= 2. / 60. + 1e-5);
+            }
+            previous = poses;
             assert!(((poses[1][0] - poses[0][0]).abs() - 1.).abs() <= first_ab + 0.02);
             assert!(((poses[2][0] - poses[1][0]).abs() - 1.).abs() <= first_bc + 0.02);
         }
@@ -752,8 +791,14 @@ mod tests {
         let mut small = PoseCorrection::<4>::new(4., 0.05).with_correction_speed(8.);
         large.set_contact_pairs(&[(0, 1)]);
         small.set_contact_pairs(&[(0, 1)]);
-        large.correct::<Xyz>(&[[0.8, 0., 0.], [1.3, 0., 0.]], &[[0., 0., 0.], [1., 0., 0.]]);
-        small.correct::<Xyz>(&[[0.1, 0., 0.], [1.04, 0., 0.]], &[[0., 0., 0.], [1., 0., 0.]]);
+        large.correct::<Xyz>(
+            &[[0.8, 0., 0.], [1.3, 0., 0.]],
+            &[[0., 0., 0.], [1., 0., 0.]],
+        );
+        small.correct::<Xyz>(
+            &[[0.1, 0., 0.], [1.04, 0., 0.]],
+            &[[0., 0., 0.], [1., 0., 0.]],
+        );
 
         let mut large_poses = [[0., 0., 0.], [1., 0., 0.], Xyz::EMPTY, Xyz::EMPTY];
         let mut small_poses = [[0., 0., 0.], [1., 0., 0.], Xyz::EMPTY, Xyz::EMPTY];
