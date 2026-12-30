@@ -148,3 +148,45 @@ fn fused_upscale_and_translucent_hud_match_separate_passes() {
         }
     }
 }
+
+#[test]
+fn in_flight_scene_and_display_samples_do_not_reuse_pending_counters() {
+    let Ok(mut r) = pollster::block_on(Renderer::profiled(
+        &Instance::default(),
+        None,
+        64,
+        48,
+        1,
+        true,
+    )) else {
+        return;
+    };
+    if !r.gpu_timing_enabled() {
+        return;
+    }
+    let scene = target(&r, [64, 48]).create_view(&Default::default());
+    let display = target(&r, SIZE).create_view(&Default::default());
+    let frame: Frame = serde_json::from_str(r#"{"entities":[{"shape":"box"}]}"#).unwrap();
+    for i in 0..32 {
+        r.tag_gpu_frame(i, 0., Some("secondary".into()));
+        r.draw(&scene, &frame, 0.).unwrap();
+        r.tag_gpu_frame(i, 0., Some("main".into()));
+        r.draw_composited(&display, SIZE, &frame, 0., |_| Ok(()))
+            .unwrap();
+    }
+    let report = r.finish_gpu_report().unwrap().unwrap();
+    assert_eq!(report["pending"], 0);
+    assert_eq!(report["invalid"], 0, "{report}");
+    let samples = report["samples"].as_array().unwrap();
+    assert_eq!(
+        samples.len() as u64 + report["skipped"].as_u64().unwrap(),
+        64
+    );
+    assert!(samples.len() >= 8);
+    for sample in samples {
+        assert_eq!(
+            sample["district"] == "main",
+            sample["presentationMs"].is_number()
+        );
+    }
+}
