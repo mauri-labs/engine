@@ -240,10 +240,16 @@ impl<const SLOTS: usize> PoseCorrection<SLOTS> {
             return;
         }
         let error = sub(target, *residual);
-        // Settle transverse error faster than along-track error. Clamp the
-        // combined vector once, preserving a single budget in every direction.
-        let axial = scale(direction, dot(error, direction));
-        let mut movement = add(scale(error, 1. - decay), scale(axial, decay - decay.sqrt()));
+        // Prioritize transverse correction only while the speed cap binds.
+        // Keep normal axial decay and fade the bias continuously to zero as
+        // the ordinary step fits the budget, avoiding a long settlement tail.
+        let mut movement = scale(error, 1. - decay);
+        if direction != [0.; 3] && max_move > 0. && length2(movement) > max_move * max_move {
+            let bias = (length(movement) / max_move - 1.).min(1.);
+            let lateral = sub(error, scale(direction, dot(error, direction)));
+            let gain = ((1. - decay) * decay.sqrt()).min(decay);
+            movement = add(movement, scale(lateral, bias * gain));
+        }
         bound(&mut movement, max_move);
         *residual = add(*residual, movement);
         bound(residual, max_distance);
@@ -575,6 +581,28 @@ mod tests {
         let second = apply_slot(&mut correction, [0.5, 0., 0.], 0.);
         assert!((first[0] - 0.).abs() < 1e-6);
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn directional_recovery_keeps_standard_axial_and_small_error_decay() {
+        for dt in [1. / 120., 1. / 60., 1. / 30., 0.25] {
+            for origin in [[3., 0., 0.], [0.02, 0.01, 0.]] {
+                let mut direct = limited(1.);
+                let mut guided = limited(1.);
+                guided.set_direction(0, [1., 0., 0.]);
+                for correction in [&mut direct, &mut guided] {
+                    correction.correct::<Xyz>(&[origin], &[[0.; 3]]);
+                }
+                for _ in 0..400 {
+                    let expected = apply_slot(&mut direct, [0.; 3], dt);
+                    let actual = apply_slot(&mut guided, [0.; 3], dt);
+                    assert!(
+                        separation(expected, actual) < 1e-6,
+                        "dt={dt} expected={expected:?} actual={actual:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

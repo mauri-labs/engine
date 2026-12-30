@@ -92,8 +92,9 @@ The hook is limited to aligned endpoints and suffixes that fit in one slice.
 Return exact pose centers via `Simulation::branch_position` to skip full pose
 extraction on correction. With checkpoints and speed limiting enabled,
 matching old and restored ticks give an early translation target during
-sliced recovery. The visible branch keeps advancing. Longitudinal errors
-decay more slowly than lateral errors within the same total speed cap.
+sliced recovery. The visible branch keeps advancing. Lateral correction
+has priority when the ordinary step exceeds the speed cap. The bias fades
+to zero as the step fits the budget, preserving standard decay near rest.
 `reused_ticks`, `island_replays` and `guided_slices` expose the active paths.
 
 For optional remote input projection, feed only confirmed steering, throttle
