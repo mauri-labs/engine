@@ -10,7 +10,7 @@ mod backend;
 #[cfg(feature = "simulation")]
 pub mod collision;
 #[cfg(feature = "simulation")]
-pub use backend::{BoneChain, BoneLink, Checkpoint, Constraint, DynamicBodyState, Hinge, Mass, Physics};
+pub use backend::{BoneChain, BoneLink, Checkpoint, Constraint, DynamicBodyState, FixedScene, Hinge, Mass, Physics};
 
 pub struct BodyInput<'a> {
     pub id: &'a str,

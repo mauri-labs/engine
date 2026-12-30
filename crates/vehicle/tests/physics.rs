@@ -216,3 +216,184 @@ fn invalid_force_height_is_rejected() {
     })
     .is_ok());
 }
+
+fn bits(state: DynamicBodyState) -> Vec<u32> {
+    state
+        .position
+        .into_iter()
+        .chain(state.rotation)
+        .chain(state.linear_velocity)
+        .chain(state.angular_velocity)
+        .map(f32::to_bits)
+        .collect()
+}
+
+#[test]
+fn static_ground_replay_preserves_order_impulses_and_complete_trajectory() {
+    let mut car = Car::default();
+    let mut baseline = world(*car.config(), 0.12);
+    let mut record = baseline.checkpoint().into_physics();
+    let mut replay = baseline.checkpoint().into_physics();
+    let mut recorder = car;
+    let mut reader = car;
+    let mut events = Vec::new();
+    for tick in 0..60 {
+        let controls = Controls {
+            throttle: 0.7,
+            steer: if tick < 20 { 0.2 } else { -0.1 },
+            ..Default::default()
+        };
+        let mut trace = Vec::new();
+        let expected = car
+            .apply_on_static_ground(&mut baseline, "body", 1, controls, |i, p| {
+                trace.push((i, p.to_array().map(f32::to_bits)));
+                if i == 0 {
+                    0.95
+                } else {
+                    1.0
+                }
+            })
+            .unwrap();
+        let mut cache = mauri_vehicle::GroundReplay::default();
+        for (branch, solver) in [(&mut recorder, &mut record), (&mut reader, &mut replay)] {
+            let mut calls = Vec::new();
+            let wheels = branch
+                .apply_on_static_ground_cached(
+                    solver,
+                    "body",
+                    1,
+                    controls,
+                    |i, p| {
+                        calls.push((i, p.to_array().map(f32::to_bits)));
+                        if i == 0 {
+                            0.95
+                        } else {
+                            1.0
+                        }
+                    },
+                    &mut cache,
+                )
+                .unwrap();
+            assert_eq!(calls, trace);
+            assert_eq!(expected, wheels);
+            assert_eq!(car, *branch);
+            assert_eq!(
+                bits(baseline.dynamic_body_state("body").unwrap()),
+                bits(solver.dynamic_body_state("body").unwrap())
+            );
+            solver.step(&mut events);
+        }
+        assert_eq!((cache.ray_hits, cache.force_hits), (1, 1));
+        baseline.step(&mut events);
+        assert_eq!(
+            bits(baseline.dynamic_body_state("body").unwrap()),
+            bits(replay.dynamic_body_state("body").unwrap())
+        );
+    }
+}
+
+#[test]
+fn ground_cache_respects_signed_zero_grip_trajectory_and_fixed_geometry_identity() {
+    let base = world(Config::default(), 0.);
+    let mut cache = mauri_vehicle::GroundReplay::default();
+    let mut solve = |mut w: Physics, throttle: f32, grip: f32, mask: u32| {
+        Car::default()
+            .apply_on_static_ground_cached(
+                &mut w,
+                "body",
+                mask,
+                Controls {
+                    throttle,
+                    ..Default::default()
+                },
+                |_, _| grip,
+                &mut cache,
+            )
+            .unwrap();
+        (cache.ray_hits, cache.force_hits)
+    };
+    let fork = || base.checkpoint().into_physics();
+    assert_eq!(solve(fork(), 0., 1., 1), (0, 0));
+    assert_eq!(solve(fork(), -0., 1., 1), (1, 0));
+    assert_eq!(solve(fork(), -0., 0.6, 1), (2, 0));
+    let mut faster = fork();
+    faster.set_velocity("body", [0., 0., 1.]);
+    assert_eq!(solve(faster, -0., 0.6, 1), (3, 0));
+    let mut moved = fork();
+    moved.move_to("body", [0.1, 0.56, 0.]);
+    assert_eq!(solve(moved, -0., 0.6, 1), (3, 0));
+    assert_eq!(solve(fork(), 0., 1., 1), (3, 0));
+    let mut other = fork();
+    other.move_to("support", [0., -2., 0.]);
+    assert_eq!(solve(other, 0., 1., 1), (3, 0));
+    assert_eq!(solve(world(Config::default(), 0.), 0., 1., 1), (3, 0));
+    assert_eq!(solve(fork(), 0., 1., 3), (3, 0));
+    assert_eq!(solve(fork(), 0., 1., 3), (3, 0));
+    for kind in [BodyKind::Dynamic, BodyKind::Kinematic, BodyKind::Fixed] {
+        let mut changed = fork();
+        changed
+            .add(BodyInput {
+                id: "second",
+                body: &Body {
+                    kind,
+                    collision_layers: 1,
+                    collision_mask: u32::MAX,
+                    character: None,
+                    colliders: None,
+                    sensor: false,
+                    restitution: 0.,
+                    friction: 0.4,
+                    velocity: [0.; 3],
+                    lock_rotation: false,
+                    ccd: false,
+                },
+                position: [0., -0.5, 0.],
+                rotation: Quat::IDENTITY.to_array(),
+                scale: [20., 1., 60.],
+                sphere: false,
+            })
+            .unwrap();
+        assert_eq!(
+            solve(changed.checkpoint().into_physics(), 0., 1., 1),
+            (3, 0)
+        );
+        assert_eq!(solve(changed, 0., 1., 1), (3, 0));
+    }
+}
+
+#[test]
+#[ignore = "timing probe, run in release with --ignored --nocapture"]
+fn ground_replay_cpu_probe() {
+    use std::{hint::black_box, time::Instant};
+    for mode in ["direct", "cold", "warm", "warm", "cold", "direct"] {
+        let mut w = world(Config::default(), 0.05);
+        let state = w.dynamic_body_state("body").unwrap();
+        let mut cache = mauri_vehicle::GroundReplay::default();
+        let start = Instant::now();
+        for _ in 0..30000 {
+            w.restore_dynamic_body("body", state).unwrap();
+            let mut car = Car::default();
+            if mode == "cold" {
+                cache.clear();
+            }
+            let wheels = if mode != "direct" {
+                car.apply_on_static_ground_cached(
+                    &mut w,
+                    "body",
+                    1,
+                    Controls::default(),
+                    |_, _| 1.,
+                    &mut cache,
+                )
+            } else {
+                car.apply_on_static_ground(&mut w, "body", 1, Controls::default(), |_, _| 1.)
+            };
+            black_box(wheels.unwrap());
+        }
+        eprintln!(
+            "mode={mode} hits={} elapsed={:?}",
+            cache.force_hits,
+            start.elapsed()
+        );
+    }
+}

@@ -7,6 +7,8 @@
 
 #[cfg(feature = "physics")]
 mod physics;
+#[cfg(feature = "physics")]
+pub use physics::GroundReplay;
 pub mod suspension;
 #[cfg(feature = "physics")]
 pub mod drift;

@@ -193,7 +193,21 @@ impl Checkpoint {
     }
 }
 
+/// Identity of fixed collider geometry. Checkpoints share this token until
+/// a fixed transform or topology changes. Identity cannot alias a new world.
+#[derive(Clone, Debug, Default)]
+pub struct FixedScene(Arc<()>);
+
+impl PartialEq for FixedScene {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for FixedScene {}
+
 pub struct Physics {
+    fixed_scene: FixedScene,
+    moving_layers: u32,
     pipeline: PhysicsPipeline,
     islands: IslandManager,
     broad: BroadPhaseMultiSap,
@@ -215,8 +229,16 @@ pub struct Physics {
     supports: HashMap<RigidBodyHandle, Support>,
 }
 impl Physics {
+    /// A mask ever used for dynamic or kinematic collision geometry remains
+    /// conservatively ineligible, even after removing the moving collider.
+    pub fn fixed_scene(&self, mask: u32) -> Option<&FixedScene> {
+        (self.moving_layers & mask == 0).then_some(&self.fixed_scene)
+    }
+
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint(Box::new(Self {
+            fixed_scene: self.fixed_scene.clone(),
+            moving_layers: self.moving_layers,
             pipeline: PhysicsPipeline::new(),
             events: Queue::default(),
             islands: self.islands.clone(),
@@ -242,6 +264,8 @@ impl Physics {
     }
     pub fn new(g: V3) -> Self {
         Self {
+            fixed_scene: FixedScene::default(),
+            moving_layers: 0,
             pipeline: PhysicsPipeline::new(),
             islands: IslandManager::new(),
             broad: BroadPhaseMultiSap::new(),
@@ -319,6 +343,11 @@ impl Physics {
                 _ => ColliderBuilder::cuboid(e.scale[0] * 0.5, e.scale[1] * 0.5, e.scale[2] * 0.5),
             },
         };
+        if matches!(def.kind, BodyKind::Fixed) {
+            Arc::make_mut(&mut self.fixed_scene.0);
+        } else {
+            self.moving_layers |= def.collision_layers;
+        }
         self.query_dirty = true;
         let q = e.rotation;
         let rot = Rotation::from_quaternion(rapier3d::na::Quaternion::new(q[3], q[0], q[1], q[2]));
@@ -359,6 +388,9 @@ impl Physics {
         }
         if let Some(h) = Arc::make_mut(&mut self.by_name).remove(id) {
             self.query_dirty = true;
+            if self.bodies[h].is_fixed() {
+                Arc::make_mut(&mut self.fixed_scene.0);
+            }
             self.supports.remove(&h);
             let names = Arc::make_mut(&mut self.names);
             for c in self.bodies[h].colliders() {
@@ -388,6 +420,9 @@ impl Physics {
             let r =
                 Rotation::from_quaternion(rapier3d::na::Quaternion::new(q[3], q[0], q[1], q[2]));
             self.query_dirty = true;
+            if b.is_fixed() {
+                Arc::make_mut(&mut self.fixed_scene.0);
+            }
             b.set_rotation(r, true);
             if b.is_kinematic() {
                 b.set_next_kinematic_rotation(r)
@@ -401,6 +436,9 @@ impl Physics {
         if let Some(h) = self.by_name.get(id) {
             let b = &mut self.bodies[*h];
             self.query_dirty = true;
+            if b.is_fixed() {
+                Arc::make_mut(&mut self.fixed_scene.0);
+            }
             b.set_translation(p.into(), true);
             if b.is_kinematic() {
                 b.set_next_kinematic_translation(p.into())
@@ -951,6 +989,44 @@ impl Physics {
             .query
             .cast_ray(&self.bodies, &self.colliders, &ray, max, true, filter)?;
         Some((self.names.get(&h)?.as_str(), t))
+    }
+
+    /// Certify a unique fixed ray result for replay. The outer None requests
+    /// the usual nearest-hit query (including ties and end-point hits). Avoid
+    /// caching ambiguous intersections whose order could change after BVH refit.
+    pub fn unique_fixed_ray(
+        &mut self,
+        origin: V3,
+        direction: V3,
+        max: f32,
+        mask: u32,
+    ) -> Option<Option<(f32, V3)>> {
+        self.fixed_scene(mask)?;
+        let ray = checked_ray(origin, direction, max)?;
+        self.refresh_query();
+        let filter = self.scene_filter(crate::RayFilter {
+            mask,
+            ..Default::default()
+        });
+        let mut result = None;
+        let mut ambiguous = false;
+        self.query.intersections_with_ray(
+            &self.bodies,
+            &self.colliders,
+            &ray,
+            max,
+            true,
+            filter,
+            |_, hit| {
+                if result.is_some() || hit.time_of_impact >= max {
+                    ambiguous = true;
+                    return false;
+                }
+                result = Some((hit.time_of_impact, hit.normal.into()));
+                true
+            },
+        );
+        (!ambiguous).then_some(result)
     }
 
     /// Nearest hit, distance in metres and surface normal in world coordinates.
