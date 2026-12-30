@@ -271,13 +271,15 @@ pub fn car_overhead(
         let along = (DX * sin + DZ * cos).abs();
         out.push(place(
             format!("{prefix}shade"),
-            "shadow-car",
+            // A common soft mask keeps axle contacts and the projection
+            // instanced even when transparent draws alternate in depth.
+            "shadow-disc",
             terrain,
             x + DX * height,
             z + DZ * height,
             yaw,
-            (width + across * radius * 2.) * spread / 0.76,
-            (length + along * radius * 2.) * spread / 0.78,
+            (width + across * radius * 2.) * spread / 0.71,
+            (length + along * radius * 2.) * spread / 0.71,
             weight * (if shadows { 0.52 } else { 0.64 }) / (1. + clearance * 0.5),
             false,
         ));
