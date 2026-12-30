@@ -214,6 +214,76 @@ pub fn car(
     }
 }
 
+/// Orthographic vehicle grounding. A distant camera cannot resolve the
+/// separate tread marks. Use one soft, tapered patch per axle instead.
+/// Poses follow the same chassis and four hub layout as [car].
+pub fn car_overhead(
+    out: &mut Vec<Entity>,
+    prefix: &str,
+    poses: &[f32; 41],
+    size: [f32; 4],
+    terrain: HeightField<'_>,
+    shadows: bool,
+    focus: Option<([f32; 3], f32)>,
+) {
+    let yaw = (-poses[35]).atan2(-poses[37]);
+    let (sin, cos) = yaw.sin_cos();
+    let [width, length, offset, radius] = size;
+    let x = poses[0] + offset * sin;
+    let z = poses[2] + offset * cos;
+    let y = (poses[1] - ground_at(terrain, x, z)).max(0.);
+    let mut clearance = 0.;
+    for (name, k) in [("front", 7), ("rear", 21)] {
+        let hub_gap =
+            |i: usize| (poses[i + 1] - radius - ground_at(terrain, poses[i], poses[i + 2])).max(0.);
+        let gap = (hub_gap(k) + hub_gap(k + 7)) * 0.5;
+        clearance += gap * 0.5;
+        let opacity = 0.88 * (-gap * 5.).exp();
+        if opacity < 1. / 255. {
+            continue;
+        }
+        // Keep the soft centre between the axle and the cabin. Each end
+        // samples the local bank independently, including on crests.
+        let axle_x = (poses[k] + poses[k + 7]) * 0.5;
+        let axle_z = (poses[k + 2] + poses[k + 9]) * 0.5;
+        let along = ((axle_x - x) * sin + (axle_z - z) * cos).clamp(-length * 0.4, length * 0.4);
+        let center = 0.62 * along;
+        out.push(place(
+            format!("{prefix}contact-{name}"),
+            "shadow-disc",
+            terrain,
+            x + sin * center,
+            z + cos * center,
+            yaw,
+            width * 1.53,
+            (length - 2. * center.abs()) * 1.32,
+            opacity,
+            true,
+        ));
+    }
+    let weight = projected_weight([poses[0], poses[1], poses[2]], focus);
+    if weight > 0. {
+        // The displaced silhouette softens with lift. Ground contact fades
+        // much faster than the directional component.
+        let height = y + radius;
+        let spread = 1. + (clearance * 0.10).min(0.6);
+        let across = (DX * cos - DZ * sin).abs();
+        let along = (DX * sin + DZ * cos).abs();
+        out.push(place(
+            format!("{prefix}shade"),
+            "shadow-car",
+            terrain,
+            x + DX * height,
+            z + DZ * height,
+            yaw,
+            (width + across * radius * 2.) * spread / 0.76,
+            (length + along * radius * 2.) * spread / 0.78,
+            weight * (if shadows { 0.52 } else { 0.64 }) / (1. + clearance * 0.5),
+            false,
+        ));
+    }
+}
+
 pub fn prop(
     out: &mut Vec<Entity>,
     index: usize,
@@ -758,5 +828,76 @@ mod tests {
         flat[35] = 0.0;
         flat[37] = 0.0;
         assert!(contact_boxes(&[(flat, [2.0, 4.0, 0.0, 0.3])]).is_empty());
+    }
+}
+
+#[test]
+fn overhead_contacts_follow_each_axle_and_yield_to_the_atlas() {
+    let mut p = [0.; 41];
+    p[37] = -1.;
+    p[1] = 0.55;
+    for k in [7, 14, 21, 28] {
+        p[k + 1] = if k < 21 { 0.3 } else { 1.6 };
+        p[k + 2] = if k < 21 { -1.3 } else { 1.3 };
+    }
+    let mut out = Vec::new();
+    let size = [1.8, 4.2, 0.1, 0.3];
+    car_overhead(
+        &mut out,
+        "a-",
+        &p,
+        size,
+        HeightField::default(),
+        true,
+        Some(([0.; 3], 24.)),
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].id, "a-contact-front");
+    assert!(out[0].position[2] < 0.);
+    p[22] = 0.3;
+    p[29] = 0.3;
+    out.clear();
+    car_overhead(
+        &mut out,
+        "a-",
+        &p,
+        size,
+        HeightField::default(),
+        false,
+        None,
+    );
+    assert_eq!(out.len(), 3);
+    assert!(out[1].position[2] > 0.);
+    assert!(out[2].position[0] > 0. && out[2].position[2] < 0.);
+}
+
+#[test]
+fn overhead_cascade_fade_changes_only_the_sun_projection() {
+    let mut p = [0.; 41];
+    p[37] = -1.;
+    let mut previous = 0.;
+    for distance in [0., 44., 46., 48., 50., 52., 54.] {
+        let mut out = Vec::new();
+        car_overhead(
+            &mut out,
+            "",
+            &p,
+            [1.8, 4., 0., 0.3],
+            HeightField::default(),
+            true,
+            Some(([distance, 0., 0.], 52.)),
+        );
+        assert_eq!(out[0].id, "contact-front");
+        assert_eq!(out[1].id, "contact-rear");
+        assert_eq!(out[0].color[3], 0.88);
+        let opacity = out.get(2).map_or(0., |shade| shade.color[3]);
+        assert!(opacity >= previous);
+        if distance <= 44. {
+            assert_eq!(out.len(), 2);
+        }
+        if distance >= 52. {
+            assert_eq!(opacity, 0.52);
+        }
+        previous = opacity;
     }
 }
