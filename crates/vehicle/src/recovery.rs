@@ -3,6 +3,8 @@
 //! The host applies [`RecoveryAction`] to the vehicle; this module never
 //! touches the simulation.
 
+use std::sync::Arc;
+
 const PROTECTION_TICKS: u32 = 108;
 const UPRIGHT: f32 = 0.35;
 const HOLD_TICKS: u32 = 60;
@@ -20,7 +22,7 @@ pub enum RecoveryAction {
 
 #[derive(Debug, Clone)]
 pub struct Recovery {
-    route: Vec<[f64; 2]>,
+    route: Arc<[[f64; 2]]>,
     start: [f32; 3],
     ticks: u32,
     pub remaining: u32,
@@ -37,7 +39,7 @@ pub struct Recovery {
 impl Recovery {
     pub fn new(route: &[[f64; 2]], start: [f32; 3]) -> Self {
         Self {
-            route: route.to_vec(),
+            route: Arc::from(route),
             start,
             ticks: 0,
             remaining: 0,
@@ -50,6 +52,21 @@ impl Recovery {
             blink_period: BLINK_PERIOD,
             blink_on: BLINK_ON,
         }
+    }
+
+    fn is_upright(&self, car: &[f32; 36]) -> bool {
+        1. - 2. * (car[3] * car[3] + car[5] * car[5]) > self.upright
+    }
+
+    /// True when the next update can consult other vehicles. If false, pass
+    /// an empty slice to update with this same car, still advancing the timer.
+    pub fn needs_traffic(&self, car: &[f32; 36]) -> bool {
+        self.remaining == 1
+            || (self.remaining == 0
+                && self.ticks.saturating_add(1) >= self.hold_ticks
+                && !self.route.is_empty()
+                && self.back_min < self.back_max
+                && !self.is_upright(car))
     }
 
     // Wait for a gap before re-enabling chassis contact.
@@ -79,8 +96,7 @@ impl Recovery {
     }
 
     fn place(&mut self, car: &[f32; 36], others: &[[f32; 36]]) -> Option<[f32; 3]> {
-        let up = 1. - 2. * (car[3] * car[3] + car[5] * car[5]);
-        if up > self.upright {
+        if self.is_upright(car) {
             self.ticks = 0;
             return None;
         }
@@ -151,6 +167,32 @@ mod tests {
 
     fn upright(x: f32) -> [f32; 36] {
         pose(x, 0., 0., 1.)
+    }
+
+    #[test]
+    fn lazy_traffic_matches_full_updates_and_shares_only_the_route() {
+        let mut full = Recovery::new(&route(), [0.; 3]);
+        let mut lazy = full.clone();
+        assert!(Arc::ptr_eq(&full.route, &lazy.route));
+        let mut reads = 0;
+        for tick in 0..170 {
+            let car = if tick < 60 { roof() } else { upright(28.) };
+            let others = [if tick < 169 {
+                upright(34.)
+            } else {
+                upright(80.)
+            }];
+            let traffic = if lazy.needs_traffic(&car) {
+                reads += 1;
+                &others[..]
+            } else {
+                &[]
+            };
+            assert_eq!(lazy.update(&car, traffic), full.update(&car, &others));
+            assert_eq!((lazy.remaining, lazy.ticks), (full.remaining, full.ticks));
+        }
+        assert_eq!(reads, 2);
+        assert_eq!(lazy.remaining, 0);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Lap timing from distinct route metres and a forward finish crossing.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 /// Default share of the route that may be skipped and still count a lap.
 pub const DEFAULT_MAX_CUT: f64 = 0.1;
@@ -86,9 +86,9 @@ pub struct LapTimer {
     pub verge: f64,
     finish: [f64; 4],
     #[allow(dead_code)]
-    gates: Vec<[f64; 4]>,
-    route: Vec<[f64; 2]>,
-    track: Track,
+    gates: Arc<[[f64; 4]]>,
+    route: Arc<[[f64; 2]]>,
+    track: Arc<Track>,
     visited: Vec<u8>,
     index: i32,
     tick: Option<f64>,
@@ -113,9 +113,9 @@ impl LapTimer {
             max_cut: DEFAULT_MAX_CUT,
             verge: DEFAULT_VERGE,
             finish,
-            gates: gates.to_vec(),
-            route: route.to_vec(),
-            track: Track::measure(route, DEFAULT_VERGE),
+            gates: Arc::from(gates),
+            route: Arc::from(route),
+            track: Arc::new(Track::measure(route, DEFAULT_VERGE)),
             visited: vec![0; route.len()],
             index: -1,
             tick: None,
@@ -131,7 +131,7 @@ impl LapTimer {
 
     fn ensure_index(&mut self) {
         if self.track.verge != self.verge {
-            self.track = Track::measure(&self.route, self.verge);
+            self.track = Arc::new(Track::measure(&self.route, self.verge));
         }
     }
 
@@ -268,6 +268,24 @@ mod tests {
 
     fn timer() -> LapTimer {
         LapTimer::new(&[[0.0, 0.0, 1.0, 0.0]], &road())
+    }
+
+    #[test]
+    fn checkpoint_shares_track_but_keeps_coverage_and_reindexing_private() {
+        let source = timer();
+        let mut branch = source.clone();
+        assert!(Arc::ptr_eq(&source.track, &branch.track));
+        assert!(Arc::ptr_eq(&source.route, &branch.route));
+        assert!(Arc::ptr_eq(&source.gates, &branch.gates));
+        branch.credit(0, 2, 2.);
+        assert_eq!(source.covered, 0.);
+        assert_eq!(source.visited[0], 0);
+        assert_eq!(branch.visited[0], 1);
+        branch.verge = 8.;
+        branch.step(0., 0., 0.);
+        assert!(!Arc::ptr_eq(&source.track, &branch.track));
+        assert_eq!(source.track.verge, DEFAULT_VERGE);
+        assert_eq!(branch.track.verge, 8.);
     }
 
     fn travel(t: &mut LapTimer, from: i32, to: i32, offset: f32) {

@@ -106,6 +106,12 @@ Run it with `cargo run --locked -p mauri-gameplay --example branch_prediction`.
 
 ## Vehicle dynamics
 
+Cloned `LapTimer` and `Recovery` instances share immutable routes. The timer
+also shares gates and its spatial index, rebuilding only the affected copy
+when `verge` changes. Coverage, counters and recovery state remain private.
+Before gathering other cars for `Recovery::update`, call `needs_traffic` on
+the same car. When false, still call `update` with an empty slice.
+
 [mauri-vehicle](../crates/vehicle/src/lib.rs) depends only on glam by default.
 Use `Config::default()` for rear drive, `Config::front_drive()` for front drive
 or `Config::all_drive()` for a fixed 50/50 split across both axles.
