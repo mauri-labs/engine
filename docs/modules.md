@@ -51,6 +51,12 @@ with the latest remote inputs. Supply a solver adapter and visual pose
 layout. The solver adapter owns mutable branch state and event isolation.
 Visual correction only translates poses passed to rendering.
 
+Use `render_with_authority(output, dt, |first, missing| ...)` to avoid computing
+authoritative poses that a predicted branch would overwrite. Fill the supplied
+suffix starting at slot `first`. No callback runs when the visible solver covers
+the output, including during sliced restore. With no branch the callback fills
+the whole nonempty output. Use `render` for an already populated buffer.
+
 Override `Simulation::merge_preview` to preserve authoritative channels
 absent from remote previews. For sequenced commands, call `note_local_sequence`
 before projecting or advancing the input, then `confirm_sequenced` with one

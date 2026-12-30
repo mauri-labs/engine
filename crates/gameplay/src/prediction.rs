@@ -982,14 +982,32 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
 
     /// Write speculative poses and apply the current visual residual in place.
     pub fn render(&mut self, poses: &mut [Pose<S>], dt: f32) {
+        self.render_with_authority(poses, dt, |_, _| {});
+    }
+
+    /// Fill the visible predicted prefix (including a sliced restore) and
+    /// request only missing poses from authority. The callback gets the
+    /// first uncovered slot and the nonempty remainder of the output.
+    pub fn render_with_authority(
+        &mut self,
+        poses: &mut [Pose<S>],
+        dt: f32,
+        authority: impl FnOnce(usize, &mut [Pose<S>]),
+    ) {
         let visible = self
             .branch
             .as_mut()
             .or_else(|| self.restore.as_mut().map(|pass| &mut pass.solver));
-        if let Some(branch) = visible {
+        let count = if let Some(branch) = visible {
             let count = poses.len().min(branch.active_slots()).min(SLOTS);
             branch.write_poses(&mut poses[..count]);
             self.smoothing.apply::<S::Layout>(&mut poses[..count], dt);
+            count
+        } else {
+            0
+        };
+        if count < poses.len() {
+            authority(count, &mut poses[count..]);
         }
     }
 }
@@ -1142,6 +1160,24 @@ mod tests {
     }
 
     #[test]
+    fn lazy_authority_only_fills_unprojected_slots() {
+        let mut pred = BranchPrediction::<DefaultSim, 2>::new(test_config());
+        let mut poses = [[0.; 3]; 3];
+        pred.render_with_authority(&mut poses, 0., |start, rest| {
+            assert_eq!(start, 0);
+            rest.fill([1.; 3]);
+        });
+        assert_eq!(poses, [[1.; 3]; 3]);
+        pred.project(&(), 2, 0, 1, 0., 1);
+        pred.render_with_authority(&mut poses[..2], 0., |_, _| panic!("covered"));
+        pred.render_with_authority(&mut poses, 0., |start, rest| {
+            assert_eq!(start, 2);
+            rest.fill([2.; 3]);
+        });
+        assert_eq!(poses, [[0.; 3], [0.; 3], [2.; 3]]);
+    }
+
+    #[test]
     fn preview_merges_only_speculative_channels_on_every_path() {
         let auth = TestAuth::new(0);
         let mut pred = BranchPrediction::<HookSim, 2>::new(test_config());
@@ -1214,7 +1250,7 @@ mod tests {
         let before = pred.replayed;
         pred.project(&recovered, 2, 0, 7, 0., 6);
         let mut poses = [[0.; 3]; 2];
-        pred.render(&mut poses, 1. / 60.);
+        pred.render_with_authority(&mut poses, 1. / 60., |_, _| panic!("restoring"));
         assert_eq!(poses[1][0], 9.);
         assert_eq!(pred.branch().unwrap().x, 9.);
         assert_eq!(pred.corrections, 1);

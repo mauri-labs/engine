@@ -135,6 +135,158 @@ impl SessionClock {
     }
 }
 
+/// Throttle for periodic work. Fires at most once per call.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cadence {
+    started: bool,
+    elapsed: f64,
+}
+
+impl Cadence {
+    /// Advance by `dt` seconds and report whether work is due.
+    ///
+    /// The first call after creation or [`reset`](Self::reset) is always due
+    /// and starts the interval. Later calls carry the fractional remainder and
+    /// drop whole missed periods, so a hitch never causes a burst. Negative or
+    /// non-finite `dt` counts as zero, and a non-positive `period` is due on
+    /// every call.
+    pub fn due(&mut self, dt: f32, period: f32) -> bool {
+        if !self.started {
+            self.started = true;
+            self.elapsed = 0.;
+            return true;
+        }
+        if period <= 0. {
+            self.elapsed = 0.;
+            return true;
+        }
+        if dt.is_finite() && dt > 0. {
+            self.elapsed += f64::from(dt);
+        }
+        let period = f64::from(period);
+        if self.elapsed >= period {
+            self.elapsed %= period;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Forget elapsed time so the next call to [`due`](Self::due) fires.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[test]
+fn client_cpu_cadence_fires_immediately_then_on_period() {
+    let mut cadence = Cadence::default();
+    assert!(cadence.due(0., 1.));
+    assert!(!cadence.due(0., 1.));
+    assert!(!cadence.due(0.5, 1.));
+    assert!(!cadence.due(0.25, 1.));
+    assert!(cadence.due(0.25, 1.));
+    assert!(!cadence.due(0.75, 1.));
+    assert!(cadence.due(0.25, 1.));
+}
+
+#[test]
+fn client_cpu_cadence_carries_fractional_remainder() {
+    let mut cadence = Cadence::default();
+    assert!(cadence.due(0., 1.));
+    assert!(!cadence.due(0.75, 1.));
+    assert!(cadence.due(0.75, 1.)); // 0.5 carried
+    assert!(!cadence.due(0.25, 1.));
+    assert!(cadence.due(0.25, 1.));
+
+    // Twenty seconds in 0.625 s steps yields exactly twenty firings.
+    let fired = (0..32).filter(|_| cadence.due(0.625, 1.)).count();
+    assert_eq!(fired, 20);
+}
+
+#[test]
+fn client_cpu_cadence_does_not_burst_after_hitch() {
+    let mut cadence = Cadence::default();
+    assert!(cadence.due(0., 0.5));
+    assert!(cadence.due(100., 0.5));
+    for _ in 0..8 {
+        assert!(!cadence.due(0., 0.5));
+    }
+    assert!(!cadence.due(0.25, 0.5));
+    assert!(cadence.due(0.25, 0.5));
+
+    assert!(cadence.due(f32::MAX, 0.5));
+    assert!(!cadence.due(0., 0.5));
+    assert!(!cadence.due(0.25, 0.5));
+    assert!(cadence.due(0.25, 0.5));
+}
+
+#[test]
+fn client_cpu_cadence_reset_rearms_and_clears_elapsed() {
+    let mut cadence = Cadence::default();
+    cadence.reset();
+    assert!(cadence.due(0., 1.));
+    assert!(!cadence.due(0.75, 1.));
+    cadence.reset();
+    assert!(cadence.due(0., 1.));
+    assert!(!cadence.due(0.75, 1.));
+    assert!(cadence.due(0.25, 1.));
+}
+
+#[test]
+fn client_cpu_cadence_ignores_invalid_dt() {
+    let mut cadence = Cadence::default();
+    assert!(cadence.due(0., 1.));
+    assert!(!cadence.due(0.5, 1.));
+    for dt in [-1., -0., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(!cadence.due(dt, 1.));
+    }
+    assert!(!cadence.due(0.25, 1.));
+    assert!(cadence.due(0.25, 1.));
+}
+
+#[test]
+fn client_cpu_cadence_handles_extreme_and_changing_periods() {
+    let mut cadence = Cadence::default();
+    assert!(cadence.due(0., 1.));
+    for period in [0., -1.] {
+        assert!(cadence.due(0., period));
+        assert!(cadence.due(0.5, period));
+    }
+    assert!(!cadence.due(0.75, 1.));
+    // Shrinking the period below the elapsed time fires once.
+    assert!(cadence.due(0., 0.25));
+    assert!(!cadence.due(0., 0.25));
+
+    assert!(!cadence.due(10., f32::INFINITY));
+    assert!(!cadence.due(0., f32::NAN));
+    assert!(cadence.due(0., 1.));
+
+    cadence.reset();
+    assert!(cadence.due(0., f32::MAX));
+    assert!(!cadence.due(f32::MAX / 2., f32::MAX));
+    assert!(cadence.due(f32::MAX, f32::MAX));
+    assert!(!cadence.due(0., f32::MAX));
+
+    let tiny = f32::MIN_POSITIVE;
+    cadence.reset();
+    assert!(cadence.due(0., tiny));
+    assert!(cadence.due(f32::MAX, tiny));
+    assert!(!cadence.due(0., tiny));
+}
+
+#[test]
+fn client_cpu_cadence_is_copy_and_debug() {
+    fn assert_traits<T: Copy + std::fmt::Debug + Default>() {}
+    assert_traits::<Cadence>();
+    let mut cadence = Cadence::default();
+    assert!(cadence.due(0., 1.));
+    let mut copy = cadence;
+    assert!(copy.due(1., 1.));
+    assert!(!cadence.due(0.5, 1.));
+    assert!(!copy.due(0.5, 1.));
+}
+
 #[test]
 fn fixed_rate_survives_frame_changes_and_caps_stalls() {
     for fps in [30, 60, 90, 120] {

@@ -26,11 +26,13 @@ mod android_audio;
 mod windows_audio;
 pub mod lod;
 pub mod macos;
+pub mod minimap;
 pub mod packed;
 pub mod pages;
 pub mod quality;
 mod resolution;
 pub mod shadows;
+pub mod spatial;
 use render::{Frame, Renderer};
 use std::collections::{HashMap, HashSet};
 
