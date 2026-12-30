@@ -1,6 +1,7 @@
 //! Speculative fixed-step simulation driven by ordered authoritative inputs.
 use std::collections::VecDeque;
 
+mod delay;
 mod pose;
 pub use pose::{translate_xyz, PoseCorrection, PoseLayout};
 
@@ -52,6 +53,8 @@ pub struct BranchPrediction<S: Simulation, const SLOTS: usize> {
     borrowed: bool,
     received: bool,
     smoothing: PoseCorrection<SLOTS>,
+    input_delay: bool,
+    delay: delay::DelayState<S::Input>,
     /// Number of branch invalidations handled.
     pub corrections: u32,
     /// Number of speculative ticks replayed after a restore.
@@ -76,9 +79,24 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             borrowed: false,
             received: false,
             smoothing: PoseCorrection::new(config.teleport_distance, config.correction_seconds),
+            input_delay: false,
+            delay: delay::DelayState::new(),
             corrections: 0,
             replayed: 0,
         }
+    }
+
+    /// Adapt visual lead to ordered local control-to-authority delay.
+    ///
+    /// Default sessions keep the previous confirm/project behaviour. The
+    /// delayed solver still treats authority frames as canonical and corrects
+    /// genuinely different inputs; it only retains an unconfirmed local suffix
+    /// while the authority echo still repeats the previous local command.
+    /// Learned lead is the extra delay beyond the caller's base, measured from
+    /// those retained local transitions.
+    pub fn with_input_delay(mut self) -> Self {
+        self.input_delay = true;
+        self
     }
 
     pub fn branch(&self) -> Option<&S> {
@@ -110,6 +128,11 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         self.confirmed[..count].copy_from_slice(inputs);
         self.received = true;
 
+        if self.input_delay {
+            self.confirm_delayed(inputs, count);
+            return;
+        }
+
         if self.branch.is_some()
             && !self
                 .remaining
@@ -117,6 +140,76 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
                 .is_some_and(|frame| frame[..count] == *inputs)
         {
             self.invalid = true;
+        }
+    }
+
+    fn confirm_delayed(&mut self, inputs: &[S::Input], count: usize) {
+        let local = self
+            .delay
+            .local_slot(count)
+            .map(|slot| (slot, inputs[slot]));
+
+        if self.branch.is_none() {
+            if let Some((_, confirmed_local)) = local {
+                self.delay.observe_confirm(
+                    confirmed_local,
+                    true,
+                    None,
+                    self.config.max_lead_ticks,
+                );
+            }
+            return;
+        }
+
+        let pending = self.remaining.len();
+        if let Some((slot, confirmed_local)) = local {
+            if let Some(front) = self.remaining.front() {
+                if self.delay.should_retain_stale(confirmed_local, front[slot]) {
+                    if self.delay.retain_stale(pending, self.config.max_lead_ticks) {
+                        self.delay.observe_confirm(
+                            confirmed_local,
+                            false,
+                            None,
+                            self.config.max_lead_ticks,
+                        );
+                        self.invalid = true;
+                        return;
+                    }
+                    self.delay.give_up();
+                }
+            }
+        }
+
+        let local_matched = local.is_some_and(|(slot, confirmed_local)| {
+            self.remaining
+                .front()
+                .is_some_and(|front| front[slot] == confirmed_local)
+        });
+        let early_delay = local.and_then(|(slot, confirmed_local)| {
+            if local_matched {
+                None
+            } else {
+                self.remaining
+                    .iter()
+                    .position(|frame| frame[slot] == confirmed_local)
+                    .map(|index| pending.saturating_sub(index))
+            }
+        });
+
+        let matched = self
+            .remaining
+            .pop_front()
+            .is_some_and(|frame| frame[..count] == *inputs);
+        if !matched {
+            self.invalid = true;
+        }
+        if let Some((_, confirmed_local)) = local {
+            self.delay.observe_confirm(
+                confirmed_local,
+                local_matched,
+                early_delay,
+                self.config.max_lead_ticks,
+            );
         }
     }
 
@@ -136,11 +229,18 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         self.phase = 0.;
         self.borrowed = false;
         self.smoothing.clear();
+        if self.input_delay {
+            self.delay.reset();
+        }
     }
 
     /// Borrow a single future draw tick for a low-latency local input event.
     pub fn advance_immediate(&mut self, slot: usize, input: S::Input) -> Option<usize> {
-        if self.invalid || self.borrowed || self.remaining.len() >= self.config.max_pending_ticks {
+        if self.invalid || self.borrowed {
+            return None;
+        }
+        let at_cap = self.remaining.len() >= self.config.max_pending_ticks;
+        if at_cap && (!self.input_delay || self.remaining.is_empty()) {
             return None;
         }
         let branch = self.branch.as_mut()?;
@@ -151,8 +251,16 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         let mut frame = self.confirmed;
         frame[slot] = input;
         branch.advance([&frame[..count]]);
-        self.remaining.push_back(frame);
+        if at_cap {
+            *self.remaining.back_mut().expect("pending queue is at cap") = frame;
+            self.invalid = true;
+        } else {
+            self.remaining.push_back(frame);
+        }
         self.borrowed = true;
+        if self.input_delay {
+            self.delay.note_slot(slot);
+        }
         Some(self.remaining.len())
     }
 
@@ -179,11 +287,25 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             self.branch = None;
             self.remaining.clear();
             self.invalid = false;
+            if self.input_delay {
+                self.delay.reset();
+            }
         }
         self.roster = count;
+        if self.input_delay {
+            self.delay.note_slot(slot);
+            self.delay.note_base(lead);
+        }
         let pending = self.remaining.len();
         self.remaining
             .reserve(self.config.max_pending_ticks - pending);
+
+        let lead = if self.input_delay {
+            self.delay
+                .effective_lead(lead, self.config.max_lead_ticks)
+        } else {
+            lead
+        };
 
         // Shed temporary lead as delivery recovers. Continue responding at
         // full speed to a fresh local input.
