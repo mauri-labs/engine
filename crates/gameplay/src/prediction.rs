@@ -173,6 +173,14 @@ pub struct Config {
     pub correction_seconds: f32,
 }
 
+// While the visible branch continues taking fresh local steps, restore a
+// coherent authority snapshot independently. Coalesce newer invalidations
+// until this bounded pass completes, then refresh from current authority.
+struct Restore<S: Simulation> {
+    solver: S,
+    dirty: bool,
+}
+
 /// Retains a confirmed prefix in the caller's authority solver and keeps only
 /// the speculative tail here. An ordered mismatching confirmation invalidates
 /// the branch, so the next draw restores current authority and replays the
@@ -185,7 +193,8 @@ pub struct BranchPrediction<S: Simulation, const SLOTS: usize> {
     local_sequence: u64,
     applied_sequence: u64,
     replay_budget: usize,
-    backlog: usize,
+    restore: Option<Restore<S>>,
+    restore_frames: VecDeque<[S::Input; SLOTS]>,
     confirmed: [S::Input; SLOTS],
     roster: usize,
     invalid: bool,
@@ -219,7 +228,8 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             local_sequence: 0,
             applied_sequence: 0,
             replay_budget: config.max_pending_ticks,
-            backlog: 0,
+            restore: None,
+            restore_frames: VecDeque::new(),
             confirmed: [S::Input::default(); SLOTS],
             roster: 0,
             invalid: false,
@@ -307,7 +317,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             input,
             self.config.max_pending_ticks,
         ) {
-            let affected_end = end.min(self.remaining.len() - self.backlog);
+            let affected_end = end.min(self.remaining.len());
             let merged = S::merge_preview(self.confirmed[remote], input);
             if self.branch.is_some()
                 && (first_changed..affected_end).any(|idx| self.remaining[idx][remote] != merged)
@@ -338,16 +348,16 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
     }
 
     /// Limit restored solver steps per projection, independently of new ticks.
-    /// Until caught up, the branch exposes only the replayed prefix.
+    /// Until caught up, the visible solver continues taking new steps.
     pub fn with_replay_budget(mut self, ticks: usize) -> Self {
         assert!(ticks > 0);
         self.replay_budget = ticks;
         self
     }
 
-    /// Pending ticks still waiting for solver time after a bounded restore.
+    /// Remaining private restore work. The visible branch still covers pending().
     pub fn replay_backlog(&self) -> usize {
-        self.backlog
+        self.restore_frames.len()
     }
 
     /// Stamp subsequent prediction ticks with a local command ID. Zero is
@@ -387,10 +397,6 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
     }
 
     fn pop_pending(&mut self) -> Option<[S::Input; SLOTS]> {
-        if self.backlog > 0 && self.backlog == self.remaining.len() {
-            self.backlog -= 1;
-            self.invalid = true;
-        }
         self.sequences.pop_front();
         self.remaining.pop_front()
     }
@@ -517,6 +523,8 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
 
     /// Mark an existing branch stale without consuming an authority frame.
     pub fn invalidate(&mut self) {
+        self.restore = None;
+        self.restore_frames.clear();
         if self.branch.is_some() {
             self.invalid = true;
         }
@@ -529,7 +537,8 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         self.sequences.clear();
         self.local_sequence = 0;
         self.applied_sequence = 0;
-        self.backlog = 0;
+        self.restore = None;
+        self.restore_frames.clear();
         self.roster = 0;
         self.invalid = false;
         self.phase = 0.;
@@ -549,7 +558,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
     /// live branch, and a local seat that does not match the recorded owner.
     /// A rejected call leaves the branch unchanged.
     pub fn advance_immediate(&mut self, slot: usize, input: S::Input) -> Option<usize> {
-        if self.invalid || self.borrowed || self.backlog != 0 {
+        if self.invalid || self.borrowed || self.restore.is_some() {
             return None;
         }
         let at_cap = self.remaining.len() >= self.config.max_pending_ticks;
@@ -645,12 +654,23 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             .back()
             .is_some_and(|frame| frame[slot] == input);
         let received = std::mem::take(&mut self.received);
-        let rate = if received && steady && pending > lead {
+        let awaiting_ack = self
+            .sequences
+            .front()
+            .is_some_and(|&seq| seq > self.applied_sequence);
+        let rate = if received && steady && pending > lead && !awaiting_ack {
             0.92
         } else {
             1.
         };
-        let budget = self.config.max_new_ticks_per_draw;
+        // Each slice must retire at least one queued step, even when a slow
+        // draw would otherwise enqueue an entire slice of new work.
+        let mut budget = self.config.max_new_ticks_per_draw;
+        if self.replay_backlog() > self.replay_budget
+            || (self.invalid && pending > self.replay_budget)
+        {
+            budget = budget.min(self.replay_budget - 1);
+        }
         self.phase += rate * (dt / self.config.tick_seconds).clamp(0., budget as f32);
         let elapsed = (self.phase + 0.0001).floor() as usize;
         self.phase = (self.phase - elapsed as f32).max(0.);
@@ -662,64 +682,62 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             .max(lead.min(self.config.max_lead_ticks).min(pending + budget))
             .min(self.config.max_pending_ticks);
 
-        let mut old = None;
-        if (self.invalid || self.backlog != 0) && pending > 0 {
-            if let Some(branch) = self.branch.as_mut() {
-                let mut poses = [S::Layout::EMPTY; SLOTS];
-                branch.write_poses(&mut poses[..count]);
-                old = Some(poses);
-            }
-        }
         if self.invalid {
-            self.branch = None;
-            self.corrections += 1;
             self.invalid = false;
-        }
-
-        let rebuild = self.branch.is_none();
-        if rebuild {
-            self.stale_remote = [None; SLOTS];
-            self.backlog = pending;
-        }
-        let branch = self.branch.get_or_insert_with(|| S::fork(authority));
-        if self.backlog != 0 {
-            let start = pending - self.backlog;
-            let steps = self.backlog.min(self.replay_budget);
-            for (idx, frame) in self
-                .remaining
-                .iter_mut()
-                .enumerate()
-                .skip(start)
-                .take(steps)
-            {
-                let local = frame[slot];
-                *frame = build_frame_with_authority::<S, SLOTS>(
-                    authority,
-                    &self.confirmed,
-                    &self.remote_previews,
-                    &mut self.stale_remote,
-                    count,
-                    slot,
-                    local,
-                    idx,
-                );
+            if pending == 0 {
+                self.restore = None;
+                self.restore_frames.clear();
+                self.branch = None;
+                self.corrections += 1;
+            } else if let Some(restore) = &mut self.restore {
+                restore.dirty = true;
+            } else {
+                self.stale_remote = [None; SLOTS];
+                for (idx, frame) in self.remaining.iter_mut().enumerate() {
+                    *frame = build_frame_with_authority::<S, SLOTS>(
+                        authority,
+                        &self.confirmed,
+                        &self.remote_previews,
+                        &mut self.stale_remote,
+                        count,
+                        slot,
+                        frame[slot],
+                        idx,
+                    );
+                }
+                self.restore_frames.extend(self.remaining.iter().copied());
+                self.restore = Some(Restore {
+                    solver: S::fork(authority),
+                    dirty: false,
+                });
             }
-            branch.advance(
-                self.remaining
+        }
+        if let Some(restore) = &mut self.restore {
+            let steps = self.restore_frames.len().min(self.replay_budget);
+            restore.solver.advance(
+                self.restore_frames
                     .iter()
-                    .skip(start)
                     .take(steps)
                     .map(|frame| &frame[..count]),
             );
+            self.restore_frames.drain(..steps);
             self.replayed += steps as u32;
-            self.backlog -= steps;
+            if self.restore_frames.is_empty() {
+                let mut restore = self.restore.take().unwrap();
+                if let Some(branch) = self.branch.as_mut() {
+                    let mut old = [S::Layout::EMPTY; SLOTS];
+                    let mut corrected = [S::Layout::EMPTY; SLOTS];
+                    branch.write_poses(&mut old[..count]);
+                    restore.solver.write_poses(&mut corrected[..count]);
+                    self.smoothing
+                        .correct::<S::Layout>(&old[..count], &corrected[..count]);
+                }
+                self.branch = Some(restore.solver);
+                self.invalid = restore.dirty;
+                self.corrections += 1;
+            }
         }
-        if let Some(old) = old {
-            let mut corrected = [S::Layout::EMPTY; SLOTS];
-            branch.write_poses(&mut corrected[..count]);
-            self.smoothing
-                .correct::<S::Layout>(&old[..count], &corrected[..count]);
-        }
+        let branch = self.branch.get_or_insert_with(|| S::fork(authority));
 
         let added = desired - pending;
         if added == 0 {
@@ -740,9 +758,9 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             self.remaining.push_back(frame);
             self.sequences.push_back(self.local_sequence);
         }
-        if self.backlog > 0 {
-            self.backlog += added;
-            return None;
+        if self.restore.is_some() {
+            self.restore_frames
+                .extend(self.remaining.iter().skip(pending).copied());
         }
         branch.advance(
             self.remaining
@@ -951,6 +969,55 @@ mod tests {
     }
 
     #[test]
+    fn delayed_sequence_and_changing_remote_do_not_starve_local_acceleration() {
+        for delay in [12, 24] {
+            let config = Config {
+                max_pending_ticks: 36,
+                max_lead_ticks: 32,
+                max_new_ticks_per_draw: 4,
+                ..test_config()
+            };
+            let mut pred = BranchPrediction::<DefaultSim, 2>::new(config).with_replay_budget(8);
+            assert!(pred.note_local_sequence(0, 1));
+            for tick in 0..delay {
+                assert!(pred.confirm_sequenced(&[0, tick], &[0, tick as u64]));
+                let before = pred.replayed;
+                pred.project(&(), 2, 0, 1, config.tick_seconds, 1);
+                assert!(pred.replayed - before <= 8);
+                let acceleration: i32 = pred
+                    .branch()
+                    .unwrap()
+                    .batches
+                    .iter()
+                    .flatten()
+                    .map(|frame| frame[0])
+                    .sum();
+                assert_eq!(
+                    acceleration,
+                    tick + 1,
+                    "stalled at tick {tick} under delay {delay}"
+                );
+            }
+            for _ in 0..12 {
+                let before = pred.replayed;
+                pred.project(&(), 2, 0, 1, 0., 1);
+                assert!(pred.replayed - before <= 8);
+            }
+            assert_eq!(pred.replay_backlog(), 0);
+            assert!(!pred.is_invalid());
+            let solved: Vec<_> = pred
+                .branch()
+                .unwrap()
+                .batches
+                .iter()
+                .flatten()
+                .cloned()
+                .collect();
+            assert_eq!(solved, vec![[1, delay - 1]; delay as usize]);
+        }
+    }
+
+    #[test]
     fn replay_slices_resume_across_matching_confirm_and_restart_on_divergence() {
         let mut pred = BranchPrediction::<DefaultSim, 2>::new(test_config()).with_replay_budget(2);
         pred.project(&(), 2, 0, 1, 0., 3);
@@ -961,12 +1028,12 @@ mod tests {
         assert_eq!(pred.advance_immediate(0, 9), None);
         pred.confirm(&[1, 0]);
         pred.preview_remote(0, 1, 4, 1, 4);
-        assert!(!pred.is_invalid());
+        assert!(pred.is_invalid());
         pred.project(&(), 2, 0, 3, 0., 6);
         assert_eq!((pred.replayed, pred.replay_backlog()), (4, 3));
         pred.confirm(&[1, 5]);
         assert!(pred.is_invalid());
-        for (replayed, backlog) in [(6, 3), (8, 1), (9, 0)] {
+        for (replayed, backlog) in [(6, 1), (7, 0), (9, 3), (11, 1), (12, 0)] {
             pred.project(&(), 2, 0, 3, 0., 5);
             assert_eq!((pred.replayed, pred.replay_backlog()), (replayed, backlog));
         }

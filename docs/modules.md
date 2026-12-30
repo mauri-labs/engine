@@ -60,10 +60,13 @@ A repeated acknowledgment consumes at most one held tick with that ID and
 leaves later commands queued, even if their controls are identical.
 
 Use `with_replay_budget` to bound solver replay per draw. The visible branch
-is `pending() - replay_backlog()` ticks ahead after projection. Divergence
-restarts the restore from current authority. Matching confirmations move the
-cursor without repeating completed work. New steps have a separate
-`max_new_ticks_per_draw` budget. When speed limiting is enabled, decay and all
+keeps taking fresh local steps while a private solver restores a complete
+snapshot. `replay_backlog()` counts private work only. Further divergences
+during a pass trigger one new restore from current authority after the
+completed pass becomes visible. Once confirmations stabilize, the branch
+converges to the exact speculative state. New steps have a separate
+`max_new_ticks_per_draw` budget, reduced during long restores if necessary
+to drain at least one outstanding step per draw. When speed limiting is enabled, decay and all
 contact adjustments share one translation allowance per slot per draw.
 
 The [kinematic example](../crates/gameplay/examples/branch_prediction.rs)
