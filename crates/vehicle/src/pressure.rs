@@ -47,11 +47,11 @@ impl Pressure {
         None
     }
 
-    fn pick(
+    fn pick<'a>(
         &self,
         route: &[[f64; 2]],
         frame: &[f32; 36],
-        others: &[(usize, [f32; 36])],
+        others: impl IntoIterator<Item = &'a (usize, [f32; 36])>,
         n: usize,
         my_lat: f64,
         v: f64,
@@ -119,13 +119,13 @@ impl Pressure {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn choose(
+    pub fn choose<'a>(
         &mut self,
         route: &[[f64; 2]],
         width: f64,
         attack_wait: i32,
         frame: &[f32; 36],
-        others: &[(usize, [f32; 36])],
+        others: impl IntoIterator<Item = &'a (usize, [f32; 36])>,
         n: usize,
         my_lat: f64,
         v: f64,

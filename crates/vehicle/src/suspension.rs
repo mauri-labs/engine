@@ -106,7 +106,7 @@ pub fn wheel_step(
 ) -> Result<WheelStepResult, String> {
     validate_params(params)?;
     let suspension_dir = normalize_vec3(axes.suspension_dir, "suspension_dir")?;
-    validate_contact(&contact)?;
+    let normal = validate_contact(&contact)?;
     validate_controls(controls)?;
 
     let grounded = contact.ray_distance <= params.rest_length;
@@ -132,7 +132,6 @@ pub fn wheel_step(
     let susp_force = normal_load;
     let mut force = scale(suspension_dir, -susp_force);
 
-    let normal = normalize_vec3(contact.ground_normal, "ground_normal")?;
     let forward = project_onto_plane(axes.forward, normal, "forward")?;
     let right = normalize_vec3(
         cross(normal, forward),
@@ -202,13 +201,12 @@ fn validate_params(params: &SuspensionParams) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_contact(contact: &WheelContact) -> Result<(), String> {
+fn validate_contact(contact: &WheelContact) -> Result<[f32; 3], String> {
     if !contact.ray_distance.is_finite() || contact.ray_distance < 0.0 {
         return Err("ray_distance must be finite and >= 0".into());
     }
     require_vec3(contact.relative_velocity, "relative_velocity")?;
-    let _ = normalize_vec3(contact.ground_normal, "ground_normal")?;
-    Ok(())
+    normalize_vec3(contact.ground_normal, "ground_normal")
 }
 
 fn validate_controls(controls: WheelControls) -> Result<(), String> {

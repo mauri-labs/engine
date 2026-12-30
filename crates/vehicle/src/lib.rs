@@ -352,6 +352,10 @@ impl Car {
         );
 
         let rotation = rotation.normalize();
+        let forwards = [
+            wheel_forward(rotation, self.steer_angle),
+            wheel_forward(rotation, 0.),
+        ];
         let mut normals = [Vec3::ZERO; WHEEL_COUNT];
         let mut friction = [0.; WHEEL_COUNT];
 
@@ -374,13 +378,16 @@ impl Car {
             let rear = i >= 2;
             let grip = contact_grip(self.config, contact.grip, rear, input.handbrake);
             let mut params = suspension_params(self.config, grip);
-            let forward = wheel_forward(rotation, steer);
+            let forward = forwards[usize::from(rear)];
+            let normal = contact.normal.normalize_or_zero();
+            let basis = tangent_basis(normal, forward);
+            let v_long = contact.velocity.dot(basis.0);
             let axes = WheelAxes {
                 suspension_dir: (-contact.normal.normalize()).to_array(),
                 forward: forward.to_array(),
             };
             let wheel_contact = WheelContact {
-                ground_normal: contact.normal.normalize_or_zero().to_array(),
+                ground_normal: normal.to_array(),
                 ray_distance: contact.distance,
                 relative_velocity: contact.velocity.to_array(),
             };
@@ -391,8 +398,7 @@ impl Car {
             }
             if let (true, Some(power)) = (driven, self.config.max_drive_power) {
                 // Mechanical power P = F v. At launch the force limit alone applies.
-                let (tangent, _) = tangent_basis(contact.normal.normalize(), forward);
-                let speed = contact.velocity.dot(tangent).abs();
+                let speed = v_long.abs();
                 if speed > 0. {
                     params.max_drive_force = params
                         .max_drive_force
@@ -421,20 +427,17 @@ impl Car {
             wheels[i].force = Vec3::from_array(step.force);
 
             if step.grounded {
-                let normal = contact.normal.normalize_or_zero();
                 normals[i] = normal;
                 friction[i] = params.friction_coefficient;
-                let axes = tangent_basis(normal, forward);
                 let brake = if rear {
                     input.brake.max(input.handbrake)
                 } else {
                     input.brake
                 };
-                let v_long = contact.velocity.dot(axes.0);
                 wheels[i].force = apply_brake(
                     &self.config,
                     &wheels[i],
-                    axes,
+                    basis,
                     v_long,
                     brake,
                     params.friction_coefficient,

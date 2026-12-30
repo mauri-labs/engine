@@ -210,20 +210,21 @@ impl Car {
         let velocity = Vec3::from(state.linear_velocity);
         let omega = Vec3::from(state.angular_velocity);
         let down = rotation * Vec3::NEG_Y;
-        let anchors = self.config.wheel_anchors();
+        let anchors = self.config.wheel_anchors().map(|anchor| rotation * anchor);
+        let hits = world.parallel_rays(
+            anchors.map(|anchor| (pos + anchor).into()),
+            down.into(),
+            self.config.rest_length,
+            RayFilter {
+                mask,
+                exclude: Some(chassis),
+                ..Default::default()
+            },
+        );
         let mut points = [Vec3::ZERO; WHEEL_COUNT];
         let contacts = std::array::from_fn(|i| {
-            let anchor = rotation * anchors[i];
-            let (_, distance, normal) = world.raycast_with_normal(
-                (pos + anchor).into(),
-                down.into(),
-                self.config.rest_length,
-                RayFilter {
-                    mask,
-                    exclude: Some(chassis),
-                    ..Default::default()
-                },
-            )?;
+            let anchor = anchors[i];
+            let (distance, normal) = hits[i]?;
             let offset = anchor + down * distance;
             points[i] = pos + offset;
             Some(Contact {
@@ -246,7 +247,7 @@ impl Car {
         points: [Vec3; WHEEL_COUNT],
         wheels: [Wheel; WHEEL_COUNT],
     ) -> Result<[Wheel; WHEEL_COUNT], String> {
-        for i in 0..WHEEL_COUNT {
+        let impulses = (0..WHEEL_COUNT).filter_map(|i| {
             let wheel = wheels[i];
             if wheel.load > 0. {
                 let hit = points[i];
@@ -258,9 +259,11 @@ impl Car {
                         point += normal * self.config.force_height.min(clearance);
                     }
                 }
-                world.impulse_at_point(chassis, (wheel.force * DT).into(), point.into())?;
+                return Some(((wheel.force * DT).into(), point.into()));
             }
-        }
+            None
+        });
+        world.impulses_at_points(chassis, impulses)?;
         Ok(wheels)
     }
 }

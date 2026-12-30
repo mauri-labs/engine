@@ -118,6 +118,7 @@ struct Plan {
     path: Option<Vec<f64>>,
 }
 
+#[derive(Clone)]
 struct Nearby {
     gap: isize,
     offset: f64,
@@ -231,29 +232,35 @@ pub(super) fn nearest(
     if len == 0 {
         return (hint, 1e9);
     }
+    // The hint is inside either search window. Use its distance only as
+    // an upper bound, preserving the first hit in traversal order on ties.
+    let hint = hint % len;
+    let bound = (route[hint][0] - x).hypot(route[hint][1] - z);
     let mut best = 1e9;
     let mut idx = hint;
-    if span >= len {
-        for (j, p) in route.iter().enumerate() {
-            let r = (p[0] - x).hypot(p[1] - z);
+    let mut scan = |start: usize, count: usize| {
+        for (offset, &[px, pz]) in route[start..start + count].iter().enumerate() {
+            let dx = px - x;
+            let dz = pz - z;
+            if dx.abs() > bound || dz.abs() > bound || dx.abs() >= best || dz.abs() >= best {
+                continue;
+            }
+            let r = dx.hypot(dz);
             if r < best {
                 best = r;
-                idx = j;
+                idx = start + offset;
             }
         }
-        return (idx, best);
-    }
-    let len_i = len as isize;
-    let hint_i = hint as isize;
-    let span_i = span as isize;
-    for j in (hint_i - span_i)..=(hint_i + span_i) {
-        let wrapped = j.rem_euclid(len_i) as usize;
-        let p = route[wrapped];
-        let r = (p[0] - x).hypot(p[1] - z);
-        if r < best {
-            best = r;
-            idx = wrapped;
-        }
+    };
+    if span >= len {
+        scan(0, len);
+    } else {
+        // A wrapped window can visit a point twice on a short circuit.
+        let count = (span * 2 + 1).min(len);
+        let start = (hint + len - span) % len;
+        let first = count.min(len - start);
+        scan(start, first);
+        scan(0, count - first);
     }
     (idx, best)
 }
@@ -315,6 +322,7 @@ pub struct Pilot {
     style: Option<Style>,
     offsets: Option<Vec<f64>>,
     pressure: Pressure,
+    nearby: Vec<Nearby>,
     pub lane: f64,
     pace: f64,
 }
@@ -346,6 +354,7 @@ impl Pilot {
             style,
             offsets,
             pressure,
+            nearby: Vec::new(),
             lane,
             pace,
         }
@@ -365,10 +374,10 @@ impl Pilot {
 
     // Choose a reachable line before turning in. Cars on nearby sections of
     // the hairpin are ignored unless they are actually in this corridor.
-    fn traffic(
+    fn traffic<'a>(
         &mut self,
         frame: &[f32; 36],
-        others: &[(usize, [f32; 36])],
+        others: impl IntoIterator<Item = &'a (usize, [f32; 36])>,
         n: usize,
         lat: f64,
         ideal: f64,
@@ -377,7 +386,8 @@ impl Pilot {
         let len = self.route.len();
         let fx = frame[0] as f64;
         let fz = frame[2] as f64;
-        let mut nearby = Vec::new();
+        let nearby = &mut self.nearby;
+        nearby.clear();
         for &(_, ref o) in others {
             let ox = o[0] as f64;
             let oz = o[2] as f64;
@@ -427,7 +437,7 @@ impl Pilot {
                     cost += 0.55;
                 }
             }
-            for car in &nearby {
+            for car in nearby.iter() {
                 let target = lane - car.offset;
                 let side = lat - car.offset;
                 let clearance = target.abs();
@@ -449,7 +459,7 @@ impl Pilot {
                 chosen = lane;
             }
         }
-        for car in &nearby {
+        for car in nearby.iter() {
             if car.gap <= 0 {
                 continue;
             }
@@ -501,10 +511,10 @@ impl Pilot {
     // Only spend a charge if the planned line has room to accelerate and
     // still brake before the next bend. Throw oil into a pursuer's path.
     // Returns [oil, nitro] requests without calling into the simulation.
-    pub fn use_powers(
+    pub fn use_powers<'a>(
         &self,
         frame: &[f32; 36],
-        traffic: &[(usize, [f32; 36])],
+        traffic: impl IntoIterator<Item = &'a (usize, [f32; 36])>,
         tick: u32,
         delay: u32,
     ) -> [bool; 2] {
@@ -557,10 +567,12 @@ impl Pilot {
         [want_oil, want_nitro]
     }
 
-    pub fn controls(
+    /// A borrowed grid or a filtered iterator over one shared snapshot.
+    /// Exclude this pilot's own slot. Both decisions read the same order.
+    pub fn controls<'a>(
         &mut self,
         frame: &[f32; 36],
-        traffic: &[(usize, [f32; 36])],
+        traffic: impl IntoIterator<Item = &'a (usize, [f32; 36])> + Clone,
         boosting: bool,
     ) -> [f32; 4] {
         let x = frame[0] as f64;
@@ -652,7 +664,7 @@ impl Pilot {
         } else {
             normal
         };
-        let (mut offset, mut goal) = self.traffic(frame, traffic, n, my_lat, ideal, target);
+        let (mut offset, mut goal) = self.traffic(frame, traffic.clone(), n, my_lat, ideal, target);
         if let Some(attack) = self.pressure.choose(
             &self.route,
             skill.width,
@@ -734,6 +746,63 @@ mod tests {
         f[7] = v;
         f[10] = v;
         f
+    }
+
+    #[test]
+    fn nearest_preserves_wrapped_order_and_exact_distance() {
+        let route = [[0., 0.], [1., 1.], [2., 0.], [1., -1.], [0., 0.]];
+        let len = route.len();
+        for hint in 0..len {
+            for span in 0..=len {
+                for (x, z) in [
+                    (1., 0.),
+                    (0., 0.),
+                    (1.0000000000000002, 0.),
+                    (1e10, 1e10),
+                    (-4., 8.),
+                ] {
+                    let mut expected = (hint, 1e9);
+                    let (start, count) = if span >= len {
+                        (0, len)
+                    } else {
+                        (hint + len - span, span * 2 + 1)
+                    };
+                    for i in start..start + count {
+                        let [px, pz]: [f64; 2] = route[i % len];
+                        let d = (px - x).hypot(pz - z);
+                        if d < expected.1 {
+                            expected = (i % len, d);
+                        }
+                    }
+                    assert_eq!(nearest(&route, x, z, hint, span), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_traffic_matches_per_driver_list() {
+        let route = make_route();
+        let mut pilot = Pilot::new(&route, 2, 3, None);
+        let mut reference = pilot.clone();
+        let pack = [
+            (0, heading_plus_x_frame(45., 1., 13.)),
+            (1, heading_plus_x_frame(40., 0., 16.)),
+            (2, heading_plus_x_frame(33., 0., 18.)),
+        ];
+        let others = [pack[0], pack[2]];
+        let frame = &pack[1].1;
+        for tick in 0..120 {
+            let shared = pack.iter().filter(|(id, _)| *id != 1);
+            assert_eq!(
+                pilot.use_powers(frame, shared.clone(), tick, 6),
+                reference.use_powers(frame, &others, tick, 6)
+            );
+            assert_eq!(
+                pilot.controls(frame, shared, tick < 10),
+                reference.controls(frame, &others, tick < 10)
+            );
+        }
     }
 
     fn setup(level: usize, z: f32, v: f32) -> (Pilot, [f32; 36], usize, f64, f64, f64) {

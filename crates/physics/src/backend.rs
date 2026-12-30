@@ -1029,6 +1029,35 @@ impl Physics {
         (!ambiguous).then_some(result)
     }
 
+    /// Parallel probes with one scene sync, unit direction and collision filter.
+    /// Keep the ordinary BVH nearest-hit traversal, including tied surfaces.
+    pub fn parallel_rays<const N: usize>(
+        &mut self,
+        origins: [V3; N],
+        direction: V3,
+        max: f32,
+        options: crate::RayFilter<'_>,
+    ) -> [Option<(f32, V3)>; N] {
+        self.refresh_query();
+        let Some(unit) = unit_direction(direction) else {
+            return [None; N];
+        };
+        if !max.is_finite() || max < 0. {
+            return [None; N];
+        }
+        let filter = self.scene_filter(options);
+        origins.map(|origin| {
+            if !origin.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            let ray = Ray::new(origin.into(), unit);
+            let (_, hit) = self.query.cast_ray_and_get_normal(
+                &self.bodies, &self.colliders, &ray, max, true, filter,
+            )?;
+            Some((hit.time_of_impact, hit.normal.into()))
+        })
+    }
+
     /// Nearest hit, distance in metres and surface normal in world coordinates.
     pub fn raycast_with_normal(
         &mut self,
@@ -1139,11 +1168,24 @@ impl Physics {
     }
     /// Apply an impulse (N·s) at a world-space position (m), including angular response.
     pub fn impulse_at_point(&mut self, id: &str, impulse: V3, point: V3) -> Result<(), String> {
+        self.impulses_at_points(id, [(impulse, point)])
+    }
+
+    /// Apply ordered (impulse, world point) pairs with a single body lookup.
+    /// As with individual calls, an error stops after the preceding impulses.
+    pub fn impulses_at_points(
+        &mut self,
+        id: &str,
+        impulses: impl IntoIterator<Item = (V3, V3)>,
+    ) -> Result<(), String> {
         let h = self.dynamic_body_handle(id)?;
-        if !impulse.iter().chain(&point).all(|x| x.is_finite()) {
-            return Err("invalid impulse".into());
+        let body = &mut self.bodies[h];
+        for (impulse, point) in impulses {
+            if !impulse.iter().chain(&point).all(|x| x.is_finite()) {
+                return Err("invalid impulse".into());
+            }
+            body.apply_impulse_at_point(impulse.into(), point.into(), true);
         }
-        self.bodies[h].apply_impulse_at_point(impulse.into(), point.into(), true);
         Ok(())
     }
     pub fn is_sleeping(&self, id: &str) -> Result<bool, String> {

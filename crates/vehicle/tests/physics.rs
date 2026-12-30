@@ -448,3 +448,31 @@ fn cached_misses_survive_unrelated_motion_but_never_new_support() {
     assert!(wheels.iter().all(|wheel| wheel.load == 0.));
     assert_eq!((cache.ray_hits, cache.force_hits), (1, 1));
 }
+
+#[test]
+fn parallel_ground_probes_match_individual_rays_after_scene_changes() {
+    use engine_physics::RayFilter;
+    let mut world = world(Config::default(), 0.1);
+    let filter = RayFilter {
+        exclude: Some("body"),
+        ..Default::default()
+    };
+    let origins = [
+        [0., 2., 0.],
+        [1., 2., 1.],
+        [30., 2., 1.],
+        [f32::NAN, 2., 0.],
+    ];
+    for height in [-0.5, -10., -1.] {
+        world.move_to("support", [0., height, 0.]);
+        for direction in [[0., -3., 0.], [0.01, -1., 0.], [0.; 3]] {
+            let batch = world.parallel_rays(origins, direction, 4., filter);
+            let scalar = origins.map(|origin| {
+                world
+                    .raycast_with_normal(origin, direction, 4., filter)
+                    .map(|(_, distance, normal)| (distance, normal))
+            });
+            assert_eq!(batch, scalar);
+        }
+    }
+}
