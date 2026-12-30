@@ -289,6 +289,7 @@ struct Draw<'a> {
     casts_shadow: bool,
 }
 pub struct Renderer {
+    target_scissor: Option<[u32; 4]>,
     timer: Option<gpu_time::Timer>,
     pub device: Device,
     pub queue: Queue,
@@ -764,6 +765,7 @@ impl Renderer {
             backend,
             format,
             clear_color,
+            target_scissor: None,
             camera: (ub, bind),
             reflections: true,
             installed_probes: Vec::new(),
@@ -1564,7 +1566,7 @@ impl Renderer {
             .set_enabled(&self.device, frame.lighting.shadows);
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
-        let planes = scene_buffer::planes(clip);
+        let planes = view_target::cull_planes(clip, self.target_scissor, self.width, self.height);
         for e in frame
             .entities
             .iter()
@@ -2025,6 +2027,9 @@ impl Renderer {
                 timestamp_writes: timing.map(|_| self.timer.as_ref().unwrap().writes(2)),
                 occlusion_query_set: None,
             });
+            if let Some([x, y, w, h]) = self.target_scissor {
+                pass.set_scissor_rect(x, y, w, h);
+            }
             pass.set_bind_group(0, &self.camera.1, &[]);
             pass.set_bind_group(3, &self.shadow.bind, &[]);
             let stride = size_of::<InstanceData>() as u64;
