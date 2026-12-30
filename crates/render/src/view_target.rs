@@ -256,7 +256,10 @@ impl Drop for RenderStateGuard<'_> {
         self.renderer.clear_color = self.saved_clear_color;
         self.renderer.depth_attachment_store = self.saved_depth_store;
         mem::swap(&mut self.renderer.depth, &mut self.target.depth);
-        mem::swap(&mut self.renderer.multisampled, &mut self.target.multisampled);
+        mem::swap(
+            &mut self.renderer.multisampled,
+            &mut self.target.multisampled,
+        );
         mem::swap(&mut self.renderer.exposure, &mut self.target.exposure);
         self.renderer.width = self.saved_w;
         self.renderer.height = self.saved_h;
@@ -562,10 +565,7 @@ mod tests {
         let mut plain = ViewTarget::create(&renderer, 32, 24).expect("plain view target");
         assert!(!plain.depth_sample_readable());
         assert_eq!(plain.depth_view().err(), Some(Error::DepthNotReadable));
-        assert_eq!(
-            plain.resize(&renderer, 0, 24),
-            Err(Error::InvalidSize)
-        );
+        assert_eq!(plain.resize(&renderer, 0, 24), Err(Error::InvalidSize));
 
         let depth = ViewTarget::create_with_depth(&renderer, 32, 24).expect("depth view target");
         assert!(depth.depth_sample_readable());
@@ -681,4 +681,68 @@ mod tests {
         );
         assert_eq!(renderer.viewport(), (64, 48));
     }
+}
+
+impl Renderer {
+    /// Render only texels sampled by a known subregion of a model's UVs.
+    /// The viewport, projection, LOD, texture size, MSAA and refresh rate are
+    /// unchanged. The remaining pixels are cleared. Use the full pass for
+    /// wrapped or animated UVs. Region = [left, top, width, height], in pixels
+    /// including a guard for the sampler's footprint.
+    pub fn render_to_asset_region(
+        &mut self,
+        key: &str,
+        width: u32,
+        height: u32,
+        frame: &Frame,
+        time: f32,
+        region: [u32; 4],
+    ) -> Result<(), String> {
+        let [x, y, w, h] = region;
+        if w == 0
+            || h == 0
+            || x.checked_add(w).is_none_or(|v| v > width)
+            || y.checked_add(h).is_none_or(|v| v > height)
+        {
+            return Err(Error::InvalidSize.to_string());
+        }
+        let saved = self.target_scissor.replace(region);
+        let result = self.render_to_asset(key, width, height, frame, time);
+        self.target_scissor = saved;
+        result
+    }
+}
+
+/// Narrow the CPU culling volume only. The GPU projection remains identical.
+pub(super) fn cull_planes(
+    clip: glam::Mat4,
+    region: Option<[u32; 4]>,
+    width: u32,
+    height: u32,
+) -> [glam::Vec4; 6] {
+    let mut planes = crate::scene_buffer::planes(clip);
+    if let Some([x, y, w, h]) = region {
+        let w_axis = clip.transpose().w_axis;
+        planes[0] -= w_axis * (2. * x as f32 / width as f32);
+        planes[1] -= w_axis * (2. * (width - x - w) as f32 / width as f32);
+        planes[2] -= w_axis * (2. * (height - y - h) as f32 / height as f32);
+        planes[3] -= w_axis * (2. * y as f32 / height as f32);
+    }
+    planes
+}
+
+#[test]
+fn top_left_region_rejects_bottom_right_without_changing_depth() {
+    let clip = glam::Mat4::IDENTITY;
+    let full = cull_planes(clip, None, 100, 80);
+    let cropped = cull_planes(clip, Some([10, 8, 40, 32]), 100, 80);
+    assert_eq!(&cropped[4..], &full[4..]);
+    let inside = |x, y| {
+        cropped
+            .iter()
+            .all(|p| p.dot(glam::vec4(x, y, 0.5, 1.)) >= -1e-6)
+    };
+    assert!(inside(-0.8, 0.8) && inside(0., 0.));
+    assert!(!inside(-0.81, 0.4) && !inside(-0.4, 0.81));
+    assert!(!inside(0.01, 0.4) && !inside(-0.4, -0.01));
 }
