@@ -99,7 +99,12 @@ pub async fn open_with_samples(
     let surface = instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
-    let renderer = Renderer::with_samples(&instance, Some(&surface), width, height, samples)
+    let trace = web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .and_then(|query| web_sys::UrlSearchParams::new_with_str(&query).ok())
+        .and_then(|params| params.get("gpuTrace"))
+        .as_deref() == Some("1");
+    let renderer = Renderer::profiled(&instance, Some(&surface), width, height, samples, trace)
         .await
         .map_err(|error| JsValue::from_str(&error))?;
     renderer.configure(&surface);
@@ -124,6 +129,11 @@ pub async fn open_with_samples(
 
 #[wasm_bindgen]
 impl Browser {
+    /// Snapshot completed GPU samples. Null when unsupported or disabled.
+    pub fn gpu_report(&mut self) -> String {
+        self.player.renderer.gpu_report().unwrap_or_default().to_string()
+    }
+
     /// Replace the URL query map. `json` is a `{ [key]: string }` object.
     pub fn set_query(&mut self, json: &str) -> Result<(), JsValue> {
         let query: HashMap<String, String> =

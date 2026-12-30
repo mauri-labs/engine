@@ -361,6 +361,23 @@ impl Layout {
 /// Composite after the scene, before presentation, using the same device.
 /// Keep one painter per output format. The target must be single-sampled.
 pub struct Painter(RenderPass);
+
+/// Uploaded UI geometry, borrowed until the display submission completes.
+pub struct Prepared<'a> {
+    backend: &'a RenderPass,
+    meshes: &'a [egui::epaint::ClippedPrimitive],
+    screen: &'a ScreenDescriptor,
+}
+impl Prepared<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.meshes.is_empty()
+    }
+    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) -> Result<(), String> {
+        self.backend.execute_with_renderpass(pass, self.meshes, self.screen)
+            .map_err(|e| e.to_string())
+    }
+}
+
 impl Painter {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         Self(RenderPass::new(device, format, 1))
@@ -384,6 +401,28 @@ impl Painter {
         target: &wgpu::TextureView,
         size: [u32; 2],
     ) -> Result<egui::PlatformOutput, String> {
+        self.paint_with(context, output, device, queue, size, |ui| {
+            if !size.contains(&0) && !ui.is_empty() {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                ui.backend.execute(&mut encoder, target, ui.meshes, ui.screen, None)
+                    .map_err(|e| e.to_string())?;
+                queue.submit(Some(encoder.finish()));
+            }
+            Ok(())
+        })
+    }
+
+    /// Submit UI in the host's pass. Texture releases must follow submission,
+    /// including when the host skips a surface frame during recovery.
+    pub fn paint_with(
+        &mut self,
+        context: &Context,
+        output: egui::FullOutput,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+        submit: impl FnOnce(&Prepared<'_>) -> Result<(), String>,
+    ) -> Result<egui::PlatformOutput, String> {
         let meshes = context.tessellate(output.shapes, output.pixels_per_point);
         let screen = ScreenDescriptor {
             physical_width: size[0],
@@ -393,17 +432,14 @@ impl Painter {
         self.0
             .add_textures(device, queue, &output.textures_delta)
             .map_err(|e| e.to_string())?;
-        if size[0] > 0 && size[1] > 0 {
+        if !size.contains(&0) && !meshes.is_empty() {
             self.0.update_buffers(device, queue, &meshes, &screen);
-            let mut encoder = device.create_command_encoder(&Default::default());
-            self.0
-                .execute(&mut encoder, target, &meshes, &screen, None)
-                .map_err(|e| e.to_string())?;
-            queue.submit(Some(encoder.finish()));
         }
+        let result = submit(&Prepared { backend: &self.0, meshes: &meshes, screen: &screen });
         self.0
             .remove_textures(output.textures_delta)
             .map_err(|e| e.to_string())?;
+        result?;
         Ok(output.platform_output)
     }
 }

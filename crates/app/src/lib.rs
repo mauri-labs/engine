@@ -2,6 +2,8 @@
 //! Only the host touches the OS or the browser. All assets are relative to the bundle.
 pub use engine_render as render;
 pub use engine_ui::{egui, text};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod gpu_display;
 pub mod actions;
 mod dispatch;
 pub use dispatch::AssetDispatch;
@@ -203,6 +205,7 @@ pub struct Player {
     pub ui: egui::Context,
     game: Box<dyn Game>,
     painter: engine_ui::Painter,
+    gpu_frame: u32,
     previous: Option<f64>,
     alpha: f32,
 }
@@ -213,6 +216,7 @@ impl Player {
             game,
             renderer,
             painter,
+            gpu_frame: 0,
             ui: Default::default(),
             io: Default::default(),
             previous: None,
@@ -256,6 +260,8 @@ impl Player {
         let advances = io.begin_frame(&mut self.previous, now);
         io.redraw = false;
         input.time = Some(io.now);
+        self.gpu_frame = self.gpu_frame.wrapping_add(1);
+        self.renderer.begin_player_frame(self.gpu_frame, io.now);
         self.ui.begin_pass(input);
         let result = self.game.prepare(io, &mut self.renderer, &self.ui);
         let output = self.ui.end_pass();
@@ -281,13 +287,19 @@ impl Player {
         if self.renderer.viewport() != (width, height) {
             self.renderer.resize(width, height);
         }
-        let painter = &mut self.painter;
-        let presented = self.renderer
-            .render_display(surface, size, &frame, io.time, |r, view| {
-                painter
-                    .paint(&self.ui, output, &r.device, &r.queue, view, size)
-                    .map(|_| ())
-            });
+        let renderer = &mut self.renderer;
+        let presented = self.painter.paint_with(
+            &self.ui, output, &renderer.device.clone(), &renderer.queue.clone(), size,
+            |ui| {
+                if ui.is_empty() && renderer.viewport() == (size[0], size[1]) {
+                    if renderer.gpu_timing_enabled() {
+                        renderer.tag_gpu_frame(self.gpu_frame, io.now, Some("main".into()));
+                    }
+                    return renderer.render_surface(surface, &frame, io.time);
+                }
+                renderer.render_composited(surface, size, &frame, io.time, |pass| ui.draw(pass))
+            },
+        );
         self.game.recycle_frame(frame);
         presented?;
         io.pressed.clear();

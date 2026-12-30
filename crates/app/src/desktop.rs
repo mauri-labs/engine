@@ -117,6 +117,11 @@ impl Host {
         self.audio_out = None;
         self.egui = None;
         self.surface = None;
+        if let Some(player) = &mut self.player {
+            if let Ok(Some(report)) = player.renderer.finish_gpu_report() {
+                eprintln!("gpu {report}");
+            }
+        }
         self.player = None;
         self.window = None;
     }
@@ -159,12 +164,14 @@ impl Host {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
-        let renderer = pollster::block_on(crate::render::Renderer::with_samples(
+        let renderer = pollster::block_on(crate::render::Renderer::profiled(
             &instance,
             Some(&surface),
             width,
             height,
             4,
+            std::env::var("MAURI_GPU_TRACE").as_deref() == Ok("1")
+                || std::env::args().any(|arg| arg == "--gpuTrace=1"),
         ))?;
         eprintln!("wgpu backend {}", renderer.backend);
         renderer.configure(&surface);

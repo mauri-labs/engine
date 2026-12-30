@@ -214,12 +214,14 @@ impl Host {
         save: PathBuf,
     ) -> Result<Self, String> {
         let (instance, surface) = unsafe { crate::render::native_surface(layer) }?;
-        let renderer = pollster::block_on(crate::render::Renderer::with_samples(
+        let renderer = pollster::block_on(crate::render::Renderer::profiled(
             &instance,
             Some(&surface),
             16,
             16,
             1,
+            std::env::var("MAURI_GPU_TRACE").as_deref() == Ok("1")
+                || std::env::args().any(|arg| arg == "--gpuTrace=1"),
         ))?;
         renderer.configure(&surface);
         let mut player = Player::new(game, renderer);
@@ -438,6 +440,11 @@ impl Host {
         }
         io.motion_request = false;
         Ok(i32::from(again || pending) | (i32::from(io.motion_wanted) << 1))
+    }
+
+    /// Completed GPU samples, if profiling was enabled at device creation.
+    pub fn gpu_report(&mut self) -> Option<serde_json::Value> {
+        self.player.renderer.gpu_report()
     }
 
     /// Snapshot on demand, outside the render loop. Counts SDK-owned resources,
