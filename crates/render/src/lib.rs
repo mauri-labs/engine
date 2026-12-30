@@ -1,5 +1,6 @@
 //! Shared indexed forward renderer used by browser and native hosts.
 pub mod asset;
+pub mod scene_buffer;
 pub mod procedural;
 pub mod decal;
 pub mod solid_grid;
@@ -1556,27 +1557,14 @@ impl Renderer {
         let eye = Vec3::from(cam.eye);
         let target = Vec3::from(cam.target);
         let dir = (target - eye).try_normalize().unwrap_or(-Vec3::Z);
-        let up = if dir.y.abs() > 0.999 {
-            Vec3::Z
-        } else {
-            Vec3::Y
-        };
         let aspect = self.width as f32 / self.height as f32;
         let proj = cam.projection_matrix(aspect);
-        let clip = proj * Mat4::look_to_rh(eye, dir, up);
+        let clip = proj * scene_buffer::view(eye, dir);
         self.shadow
             .set_enabled(&self.device, frame.lighting.shadows);
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
-        let tr = clip.transpose();
-        let planes = [
-            tr.w_axis + tr.x_axis,
-            tr.w_axis - tr.x_axis,
-            tr.w_axis + tr.y_axis,
-            tr.w_axis - tr.y_axis,
-            tr.z_axis,
-            tr.w_axis - tr.z_axis,
-        ];
+        let planes = scene_buffer::planes(clip);
         for e in frame
             .entities
             .iter()

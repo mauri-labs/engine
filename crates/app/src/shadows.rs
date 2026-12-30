@@ -363,6 +363,13 @@ pub fn visible(camera: &Camera, aspect: f32, pos: [f32; 3], radius: f32) -> bool
 /// Upright plants can reappear immediately behind the bumper.
 pub fn contact_boxes(cars: &[([f32; 41], [f32; 4])]) -> Vec<f32> {
     let mut buffer = Vec::with_capacity(cars.len() * 8);
+    contact_boxes_into(&mut buffer, cars);
+    buffer
+}
+
+/// Refill retained contact storage, including the empty scene.
+pub fn contact_boxes_into(buffer: &mut Vec<f32>, cars: &[([f32; 41], [f32; 4])]) {
+    buffer.clear();
     for (poses, size) in cars {
         let [width, length, offset, _] = *size;
         let len = hypot2(poses[35], poses[37]);
@@ -382,7 +389,6 @@ pub fn contact_boxes(cars: &[([f32; 41], [f32; 4])]) -> Vec<f32> {
             length * 0.5 + 0.05,
         ]);
     }
-    buffer
 }
 
 #[cfg(test)]

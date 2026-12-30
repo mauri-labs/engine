@@ -59,6 +59,10 @@ pub trait Game {
     /// Return the interpolation fraction used by presentation.
     fn simulate(&mut self, io: &mut Io) -> f32;
 
+    /// Recover CPU-side storage after presentation. The frame can also be
+    /// a loading screen returned by prepare. No GPU resources are borrowed.
+    fn recycle_frame(&mut self, _frame: Frame) {}
+
     /// Submit the prepared scene. Must not advance the simulation.
     fn draw(&mut self, io: &mut Io, gfx: &mut Renderer, alpha: f32) -> Result<Frame, String>;
 }
@@ -276,12 +280,14 @@ impl Player {
             self.renderer.resize(width, height);
         }
         let painter = &mut self.painter;
-        self.renderer
+        let presented = self.renderer
             .render_display(surface, size, &frame, io.time, |r, view| {
                 painter
                     .paint(&self.ui, output, &r.device, &r.queue, view, size)
                     .map(|_| ())
-            })?;
+            });
+        self.game.recycle_frame(frame);
+        presented?;
         io.pressed.clear();
         io.focus_lost = false;
         Ok(again)
