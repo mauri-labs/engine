@@ -397,3 +397,54 @@ fn ground_replay_cpu_probe() {
         );
     }
 }
+
+#[test]
+fn cached_misses_survive_unrelated_motion_but_never_new_support() {
+    let mut base = world(Config::default(), 0.);
+    base.move_to("support", [0., -3., 0.]);
+    let mut cache = mauri_vehicle::GroundReplay::default();
+    let mut fork = base.checkpoint().into_physics();
+    for w in [&mut base, &mut fork] {
+        // Restore the same pose on a dynamic layer, excluded from the ground mask.
+        let pose = w.dynamic_body_state("body").unwrap();
+        w.restore_dynamic_body("body", pose).unwrap();
+        let wheels = Car::default()
+            .apply_on_static_ground_cached(
+                w,
+                "body",
+                1,
+                Controls::default(),
+                |_, _| panic!("expected no grip samples"),
+                &mut cache,
+            )
+            .unwrap();
+        assert!(wheels.iter().all(|wheel| wheel.load == 0.));
+    }
+    assert_eq!((cache.ray_hits, cache.force_hits), (1, 1));
+    fork.move_to("support", [0., -0.5, 0.]);
+    let wheels = Car::default()
+        .apply_on_static_ground_cached(
+            &mut fork,
+            "body",
+            1,
+            Controls::default(),
+            |_, _| 1.,
+            &mut cache,
+        )
+        .unwrap();
+    assert!(wheels.iter().all(|wheel| wheel.load > 0.));
+    assert_eq!((cache.ray_hits, cache.force_hits), (1, 1));
+    fork.remove("support");
+    let wheels = Car::default()
+        .apply_on_static_ground_cached(
+            &mut fork,
+            "body",
+            1,
+            Controls::default(),
+            |_, _| panic!("removed support"),
+            &mut cache,
+        )
+        .unwrap();
+    assert!(wheels.iter().all(|wheel| wheel.load == 0.));
+    assert_eq!((cache.ray_hits, cache.force_hits), (1, 1));
+}

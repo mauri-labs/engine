@@ -122,6 +122,17 @@ front left, front right, rear left, rear right. `Car::step` accepts contact
 samples and returns wheel forces. The single-wheel function now lives in
 `mauri_vehicle::suspension`.
 
+For trajectory replay, `Car::apply_on_static_ground_cached` accepts a
+`GroundReplay` record per retained car and tick. Use a bounded ring.
+Only a unique static hit or a miss is reusable. Any dynamic or kinematic
+layer in the mask disables reuse for that scene. New worlds and edits to
+fixed geometry invalidate records. Input and state keys compare float bits.
+The grip callback still runs in wheel order for each hit. Changing grip,
+controls, tuning, wheel state or velocities forces a new tire solve.
+No solver steps or impulses are skipped. `ray_hits` counts four-ray batches
+and `force_hits` counts reused wheel solves. Use the regular API where
+reuse does not save time under the actual load.
+
 Use `Car::retune` between simulation steps to replace validated tunables
 while preserving wheel angles and steering within the new range. Mass,
 gravity, wheel geometry and rest length are fixed for the chassis. The
