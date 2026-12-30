@@ -1,4 +1,7 @@
-//! Cached route bounds and centered offsets for minimap drawing.
+//! Cached route geometry, projection and mesh placement for minimaps.
+
+use crate::egui::{self, pos2, vec2, Id, Pos2, Stroke, Vec2};
+use std::sync::Arc;
 
 const MIN_RADIUS: f64 = 1.0;
 
@@ -92,6 +95,190 @@ fn midpoint(lo: f64, hi: f64) -> f64 {
     } else {
         lo * 0.5 + hi * 0.5
     }
+}
+
+/// Radius in logical screen points. Strokes are painted in order; use
+/// Stroke::NONE for an unused layer.
+#[derive(Clone, Copy, PartialEq)]
+pub struct RouteStyle {
+    pub radius: f32,
+    pub strokes: [Stroke; 2],
+    pub closed: bool,
+}
+
+/// Placement of scaled, centered map offsets on screen.
+#[derive(Clone, Copy)]
+pub struct MapView {
+    pub center: Pos2,
+    phi: f32,
+    sin: f32,
+    cos: f32,
+}
+
+impl MapView {
+    pub fn new(center: Pos2, phi: f32) -> Self {
+        let (sin, cos) = phi.sin_cos();
+        Self {
+            center,
+            phi,
+            sin,
+            cos,
+        }
+    }
+
+    /// Place a screen offset using the inverse rotation, e.g. for a compass.
+    pub fn inverse_place(self, p: Vec2) -> Pos2 {
+        self.center
+            + vec2(
+                p.x * self.cos + p.y * self.sin,
+                -p.x * self.sin + p.y * self.cos,
+            )
+    }
+
+    pub fn place(self, p: Vec2) -> Pos2 {
+        if self.phi != 0.0 {
+            let (sin, cos) = (self.sin, self.cos);
+            self.center + vec2(p.x * cos - p.y * sin, p.x * sin + p.y * cos)
+        } else {
+            self.center + p
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RoadKey {
+    style: RouteStyle,
+    pixels_per_point: f32,
+    options: egui::epaint::TessellationOptions,
+}
+
+#[derive(Clone)]
+struct RoadMesh {
+    key: RoadKey,
+    /// Unrotated road around the origin.
+    base: egui::Mesh,
+    /// `base` with its vertices moved into the last view.
+    placed: Arc<egui::Mesh>,
+    center: Pos2,
+    phi: f32,
+}
+
+impl RoadMesh {
+    fn build(ctx: &egui::Context, key: RoadKey, points: &[[f32; 2]], scale: f32) -> Self {
+        let mut pts = Vec::with_capacity(points.len() + 1);
+        pts.extend(points.iter().map(|p| pos2(p[0] * scale, p[1] * scale)));
+        if key.style.closed {
+            pts.push(pts[0]);
+        }
+        // The destination painter clips after translation and rotation.
+        let shapes = key
+            .style
+            .strokes
+            .into_iter()
+            .filter(|stroke| !stroke.is_empty())
+            .map(|stroke| egui::epaint::ClippedShape {
+                clip_rect: egui::Rect::EVERYTHING,
+                shape: egui::Shape::line(pts.clone(), stroke),
+            })
+            .collect();
+        let mut base = egui::Mesh::default();
+        for clipped in ctx.tessellate(shapes, key.pixels_per_point) {
+            if let egui::epaint::Primitive::Mesh(mesh) = clipped.primitive {
+                base.append(mesh);
+            }
+        }
+        Self {
+            key,
+            placed: Arc::new(base.clone()),
+            base,
+            center: Pos2::ZERO,
+            phi: 0.0,
+        }
+    }
+
+    fn placed(&mut self, view: MapView) -> Arc<egui::Mesh> {
+        if self.center != view.center || self.phi != view.phi {
+            let mesh = Arc::make_mut(&mut self.placed);
+            for (out, base) in mesh.vertices.iter_mut().zip(&self.base.vertices) {
+                out.pos = view.place(base.pos.to_vec2());
+            }
+            self.center = view.center;
+            self.phi = view.phi;
+        }
+        self.placed.clone()
+    }
+}
+
+#[derive(Default, Clone)]
+struct CachedMap {
+    route: RouteCache,
+    road: Option<RoadMesh>,
+}
+
+/// Projected polyline and the mapping for independently drawn markers.
+pub struct MappedRoute {
+    pub bounds: (f64, f64, f64),
+    pub scale: f32,
+    pub mesh: Option<Arc<egui::Mesh>>,
+    /// First two finite points in screen coordinates, in source order.
+    pub lead: Option<[Pos2; 2]>,
+    pub route_changed: bool,
+    pub mesh_rebuilt: bool,
+    view: MapView,
+}
+
+impl MappedRoute {
+    pub fn project(&self, x: f64, z: f64) -> Pos2 {
+        self.view
+            .place(vec2((x - self.bounds.0) as f32, (z - self.bounds.1) as f32) * self.scale)
+    }
+}
+
+/// Retain one route per context and map id. Rotation and translation only
+/// reposition vertices. Input content, style, display density and tessellation
+/// changes invalidate the base mesh. Call after the first egui pass has begun.
+pub fn map_route(
+    ctx: &egui::Context,
+    id: Id,
+    route: &[[f64; 2]],
+    style: RouteStyle,
+    view: MapView,
+) -> MappedRoute {
+    let key = RoadKey {
+        style,
+        pixels_per_point: ctx.pixels_per_point(),
+        options: ctx.tessellation_options(|options| *options),
+    };
+    // Move storage out briefly so no egui data guard overlaps tessellation.
+    let mut cache =
+        ctx.data_mut(|data| std::mem::take(data.get_temp_mut_or_default::<CachedMap>(id)));
+    let route_changed = cache.route.update(route);
+    if route_changed {
+        cache.road = None;
+    }
+    let bounds = cache.route.bounds();
+    let scale = (style.radius as f64 / bounds.2) as f32;
+    let points = cache.route.points();
+    let mut result = MappedRoute {
+        bounds,
+        scale,
+        view,
+        mesh: None,
+        lead: None,
+        route_changed,
+        mesh_rebuilt: false,
+    };
+    if points.len() >= 2 && scale.is_finite() && scale > 0. {
+        if cache.road.as_ref().map(|road| road.key) != Some(key) {
+            cache.road = Some(RoadMesh::build(ctx, key, points, scale));
+            result.mesh_rebuilt = true;
+        }
+        let place = |p: [f32; 2]| view.place(vec2(p[0], p[1]) * scale);
+        result.lead = Some([place(points[0]), place(points[1])]);
+        result.mesh = cache.road.as_mut().map(|road| road.placed(view));
+    }
+    ctx.data_mut(|data| *data.get_temp_mut_or_default::<CachedMap>(id) = cache);
+    result
 }
 
 #[cfg(test)]
@@ -245,5 +432,49 @@ mod tests {
         assert!(cache.update(&[[far, -far], [far + 6.0, -far + 8.0]]));
         assert_bounds(&cache, (far + 3.0, -far + 4.0, 5.0));
         assert_eq!(cache.points(), &[[-3.0, -4.0], [3.0, 4.0]]);
+    }
+}
+
+#[cfg(test)]
+mod mesh_tests {
+    use super::*;
+
+    #[test]
+    fn cache_is_per_map_and_view_changes_preserve_old_meshes() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let points = [[f64::NAN, 1.], [0., 0.], [6., 8.]];
+        let style = RouteStyle {
+            radius: 50.,
+            closed: false,
+            strokes: [Stroke::new(2., egui::Color32::WHITE), Stroke::NONE],
+        };
+        let view = MapView::new(Pos2::ZERO, 0.);
+        let draw = |id, view, style| map_route(&ctx, Id::new(id), &points, style, view);
+        let first = draw(0, view, style);
+        assert!(first.route_changed && first.mesh_rebuilt);
+        assert_eq!(first.lead, Some([pos2(-30., -40.), pos2(30., 40.)]));
+        let mesh = first.mesh.unwrap();
+        let saved = mesh.vertices[0].pos;
+        let second = draw(0, view, style);
+        assert!(!second.route_changed && !second.mesh_rebuilt);
+        assert!(Arc::ptr_eq(&mesh, &second.mesh.unwrap()));
+        let rotated = draw(
+            0,
+            MapView::new(pos2(5., 5.), std::f32::consts::FRAC_PI_2),
+            style,
+        );
+        assert!(!rotated.mesh_rebuilt);
+        assert!(rotated.project(6., 8.).distance(pos2(-35., 35.)) < 1e-4);
+        assert_eq!(mesh.vertices[0].pos, saved);
+        assert_ne!(rotated.mesh.unwrap().vertices[0].pos, saved);
+        assert!(draw(1, view, style).mesh_rebuilt);
+        let mut new_style = style;
+        new_style.strokes[0].width = 3.;
+        assert!(draw(0, view, new_style).mesh_rebuilt);
+        new_style.closed = true;
+        assert!(draw(0, view, new_style).mesh_rebuilt);
+        let invalid = map_route(&ctx, Id::new(0), &points[..2], style, view);
+        assert!(invalid.mesh.is_none() && invalid.lead.is_none());
     }
 }
