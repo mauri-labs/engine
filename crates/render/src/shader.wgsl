@@ -20,23 +20,28 @@ struct PageTable { entries:array<vec4<f32>,64> };
 // A permanently resident mip tail covers misses and the minified view.
 // Each physical page includes two pixels from the adjacent virtual tiles.
 fn sample_base(uv:vec2<f32>)->vec4<f32>{
-    let tail=textureSample(tex,samp,uv);
+    // Derivatives are taken in uniform flow so the tail can be read lazily.
+    let gx=dpdx(uv);
+    let gy=dpdy(uv);
     let size=mat.page_info.xy;
-    let dx=dpdx(uv)*size;
-    let dy=dpdy(uv)*size;
     let side=mat.page_info.z;
-    if(side<1.){return tail;}
+    if(side<1.){return textureSample(tex,samp,uv);}
+    let dx=gx*size;
+    let dy=gy*size;
     let footprint=max(length(dx),length(dy));
-    if(footprint>=3.5){return tail;}
+    if(footprint>=3.5){return textureSampleGrad(tex,samp,uv,gx,gy);}
     let pixel=clamp(uv*size,vec2<f32>(0.),size-0.001);
     let cell=floor(pixel/256.);
     let page=u32(cell.y*mat.page_info.w+cell.x);
     let slot=page_table.entries[page/4u][page%4u]-1.;
-    if(slot<0.){return tail;}
+    if(slot<0.){return textureSampleGrad(tex,samp,uv,gx,gy);}
     let row=floor(slot/side);
     let tile=vec2<f32>(slot-row*side,row);
     let coords=(tile*260.+2.+pixel-cell*256.)/(side*260.);
     let detail=textureSampleLevel(page_atlas,samp,coords,0.);
+    // The blend weight is zero here, so the tail contributes nothing.
+    if(footprint<=1.){return detail;}
+    let tail=textureSampleGrad(tex,samp,uv,gx,gy);
     return mix(detail,tail,smoothstep(1.,3.5,footprint));
 }
 @group(2) @binding(0) var<uniform> bones:Bones;
@@ -56,11 +61,14 @@ fn probe_ray(box_info:ReflectionBox,p:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
     let travel=select(p-box_info.low_fade.xyz,box_info.high_scale.xyz-p,ray>=vec3<f32>(0.))/max(abs(ray),vec3<f32>(0.000001));
     return p+ray*min(travel.x,min(travel.y,travel.z))-box_info.center_lod.xyz;
 }
-fn local_reflection(p:vec3<f32>,ray:vec3<f32>,rough:f32,fallback:vec3<f32>)->vec3<f32>{
+fn probe_weights(p:vec3<f32>)->vec2<f32>{
+    return vec2<f32>(probe_weight(probe,p),probe_weight(other_probe,p));
+}
+fn local_reflection(p:vec3<f32>,ray:vec3<f32>,rough:f32,fallback:vec3<f32>,weights:vec2<f32>)->vec3<f32>{
     // Matte surfaces can use the broad environment instead of two cube reads.
     if(rough>scene.eye.w){return fallback;}
-    let a=probe_weight(probe,p);
-    let b=probe_weight(other_probe,p);
+    let a=weights.x;
+    let b=weights.y;
     var light=fallback*max(0.,1.-(a+b));
     if(a>0.){
         let c=textureSampleLevel(reflected_cube,reflected_sampler,probe_ray(probe,p,ray),rough*probe.center_lod.w).rgb;
@@ -209,22 +217,18 @@ fn mapped_diffuse(atlas:vec4<f32>,p:vec3<f32>,n:vec3<f32>,fallback:vec3<f32>)->v
     }
     return result;
 }
-@fragment fn fs(i:Out,@builtin(front_facing) front:bool)->@location(0) vec4<f32>{
-    if(contact_cutout_discards(i.world)){discard;}
-    let base_uv=tex_uv(i,mat.flags.y);
-    let mr_uv=tex_uv(i,mat.flags.z);
-    let normal_uv=tex_uv(i,mat.flags.w);
-    let base=sample_base(base_uv)*i.color*mat.color;
-    let orm=textureSample(mr,mr_sampler,mr_uv);
-    let raw_nm=textureSample(normaltex,normal_sampler,normal_uv).xyz*2.-1.;
-    let scaled_nm=vec3<f32>(raw_nm.xy*mat.emissive.w,raw_nm.z);
-    let nm_len2=dot(scaled_nm,scaled_nm);
-    let nm=select(vec3<f32>(0.,0.,1.),scaled_nm*inverseSqrt(nm_len2),nm_len2>0.000001);
-    let px=dpdx(i.world);let py=dpdy(i.world);let tx=dpdx(normal_uv);let ty=dpdy(normal_uv);
-    if(base.a<mat.params.w){discard;}
+struct SurfaceNormal { geo:vec3<f32>, n:vec3<f32> };
+// Must be called from uniform control flow.
+fn surface_normal(i:Out,front:bool)->SurfaceNormal{
     var n=normalize(i.normal)*select(-1.,1.,front);
     let geo=n;
     if(mat.flags.x>0.5){
+        let normal_uv=tex_uv(i,mat.flags.w);
+        let raw_nm=textureSample(normaltex,normal_sampler,normal_uv).xyz*2.-1.;
+        let scaled_nm=vec3<f32>(raw_nm.xy*mat.emissive.w,raw_nm.z);
+        let nm_len2=dot(scaled_nm,scaled_nm);
+        let nm=select(vec3<f32>(0.,0.,1.),scaled_nm*inverseSqrt(nm_len2),nm_len2>0.000001);
+        let px=dpdx(i.world);let py=dpdy(i.world);let tx=dpdx(normal_uv);let ty=dpdy(normal_uv);
         let dx=cross(py,n);let dy=cross(n,px);let tangent=dx*tx.x+dy*ty.x;let bitangent=dx*tx.y+dy*ty.y;
         // The cotangent frame shrinks quadratically with the pixel footprint.
         // A fixed 1e-6 floor suppresses close-up relief even for valid UVs.
@@ -234,8 +238,10 @@ fn mapped_diffuse(atlas:vec4<f32>,p:vec3<f32>,n:vec3<f32>,fallback:vec3<f32>)->v
         let mapped=mat3x3<f32>(tangent*f,bitangent*f,n)*nm;
         if(dot(mapped,mapped)>1e-10){n=normalize(mapped);}
     }
-    var rgb=base.rgb;
-    if(mat.params.z<0.5){
+    return SurfaceNormal(geo,n);
+}
+fn shade_lit(i:Out,base:vec4<f32>,orm:vec4<f32>,surf:SurfaceNormal)->vec3<f32>{
+        let n=surf.n;let geo=surf.geo;
         let l=normalize(scene.light.xyz);let v=normalize(scene.eye.xyz-i.world);let h=normalize(l+v);
         let nv=max(dot(n,v),0.001);let nl=max(dot(n,l),0.);let nh=max(dot(n,h),0.);let vh=max(dot(v,h),0.);
         let metal=orm.b*mat.params.y;let rough=clamp(orm.g*mat.params.x,0.08,1.);
@@ -244,21 +250,30 @@ fn mapped_diffuse(atlas:vec4<f32>,p:vec3<f32>,n:vec3<f32>,fallback:vec3<f32>)->v
         let vis=0.5/max(0.0001,nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
         let f0=mix(vec3<f32>(0.04),base.rgb,metal);let fres=f0+(1.-f0)*pow(1.-vh,5.);
         let diffuse=base.rgb*(1.-metal)*(1.-fres)/3.14159265;
+        let recv=u32(round(i.atlas.w));
         var shade=1.;
-        if(scene.render_settings.z>0.5){
+        if(scene.render_settings.z>0.5 && (recv&16u)!=0u){
             if(scene.shadow_cascade.x>0.5){
                 let tile_scale=scene.shadow_cascade.z;
-                shade=cascade_shadow(scene.near_shadow_view,0.,tile_scale,i.world);
-                let far_sh=cascade_shadow(scene.shadow_view,tile_scale,tile_scale,i.world);
                 let dist=length(i.world-scene.shadow_anchor.xyz);
                 let blend=smoothstep(scene.shadow_cascade.y*scene.shadow_cascade.w,scene.shadow_cascade.y,dist);
-                shade=mix(shade,far_sh,blend);
+                if(blend==0.){
+                    shade=cascade_shadow(scene.near_shadow_view,0.,tile_scale,i.world);
+                }else if(blend==1.){
+                    shade=cascade_shadow(scene.shadow_view,tile_scale,tile_scale,i.world);
+                }else{
+                    let near_sh=cascade_shadow(scene.near_shadow_view,0.,tile_scale,i.world);
+                    let far_sh=cascade_shadow(scene.shadow_view,tile_scale,tile_scale,i.world);
+                    shade=mix(near_sh,far_sh,blend);
+                }
             }else{
                 shade=cascade_shadow(scene.shadow_view,0.,1.,i.world);
             }
         }
         var indirect=base.rgb*scene.render_settings.y;
         var sun=1.;
+        let coat=clamp(mat.clearcoat.x,0.,1.);
+        let coat_rough=clamp(mat.clearcoat.y,0.08,1.);
         let count=scene.environment.ground_count.w;
         if(count>=0.){
             var incoming=IncidentLight(scene.environment.sky_exposure.xyz,scene.environment.ground_count.xyz,scene.environment.sun.x);
@@ -280,28 +295,32 @@ fn mapped_diffuse(atlas:vec4<f32>,p:vec3<f32>,n:vec3<f32>,fallback:vec3<f32>)->v
             sun=incoming.sun;
             let reflected=reflect(-v,n);
             let environment_fresnel=f0+(max(vec3<f32>(1.-rough),f0)-f0)*pow(1.-nv,5.);
-            let reflected_light=local_reflection(i.world,reflected,rough,mix(hemisphere(incoming,reflected),(incoming.sky+incoming.ground)*0.5,rough*rough));
+            // Probe weights depend only on position and serve both layers.
+            var weights=vec2<f32>(0.);
+            if(!(rough>scene.eye.w) || (coat>0. && !(coat_rough>scene.eye.w))){
+                weights=probe_weights(i.world);
+            }
+            let reflected_light=local_reflection(i.world,reflected,rough,mix(hemisphere(incoming,reflected),(incoming.sky+incoming.ground)*0.5,rough*rough),weights);
             indirect=base.rgb*(1.-metal)*(1.-environment_fresnel)*mapped_diffuse(i.atlas,i.world,n,diffuse_env)
                 +environment_fresnel*reflected_light*(1.-0.5*rough);
-            let coat=clamp(mat.clearcoat.x,0.,1.);
             if(coat>0.){
-                let coat_rough=clamp(mat.clearcoat.y,0.08,1.);
                 let coat_nv=max(dot(geo,v),0.001);
                 let coat_f0=vec3<f32>(0.04);
                 let coat_env_fresnel=coat_f0+(max(vec3<f32>(1.-coat_rough),coat_f0)-coat_f0)*pow(1.-coat_nv,5.);
                 let coat_reflected=reflect(-v,geo);
-                let coat_light=local_reflection(i.world,coat_reflected,coat_rough,mix(hemisphere(incoming,coat_reflected),(incoming.sky+incoming.ground)*0.5,coat_rough*coat_rough));
+                // Identical ray and roughness give identical fallback and cube reads.
+                var coat_light=reflected_light;
+                if(coat_rough!=rough || any(coat_reflected!=reflected)){
+                    coat_light=local_reflection(i.world,coat_reflected,coat_rough,mix(hemisphere(incoming,coat_reflected),(incoming.sky+incoming.ground)*0.5,coat_rough*coat_rough),weights);
+                }
                 indirect=indirect*(1.-coat*coat_env_fresnel)+coat_env_fresnel*coat_light*(1.-0.5*coat_rough)*coat;
             }
         }
-        let recv=u32(round(i.atlas.w));
         var sun_term=sun;
         if((recv&16u)==0u){sun_term=0.;}
         var coat_direct=vec3<f32>(0.);
         var coat_atten=vec3<f32>(1.);
-        let coat=clamp(mat.clearcoat.x,0.,1.);
         if(coat>0.){
-            let coat_rough=clamp(mat.clearcoat.y,0.08,1.);
             let coat_nv=max(dot(geo,v),0.001);
             let coat_nl=max(dot(geo,l),0.);
             let coat_nh=max(dot(geo,h),0.);
@@ -313,7 +332,7 @@ fn mapped_diffuse(atlas:vec4<f32>,p:vec3<f32>,n:vec3<f32>,fallback:vec3<f32>)->v
             coat_direct=coat_dist*coat_vis*coat_fres*coat*coat_nl;
             coat_atten=1.-coat*coat_fres;
         }
-        rgb=indirect+((diffuse+dist*vis*fres)*nl*coat_atten+coat_direct)*scene.light.w*sun_term*shade;
+        var rgb=indirect+((diffuse+dist*vis*fres)*nl*coat_atten+coat_direct)*scene.light.w*sun_term*shade;
         for(var j=0u;j<4u;j+=1u){
             if(f32(j)>=scene.render_settings.w){break;}
             if((recv&(1u<<j))==0u){continue;}
@@ -329,14 +348,48 @@ fn mapped_diffuse(atlas:vec4<f32>,p:vec3<f32>,n:vec3<f32>,fallback:vec3<f32>)->v
         }
         rgb*=visibility;
         rgb+=mat.emissive.rgb;
-    }
+        return rgb;
+}
+fn finish_color(color:vec3<f32>,alpha:f32,lit:bool)->vec4<f32>{
+    var rgb=color;
     rgb*=scene.environment.sky_exposure.w;
     let knee=scene.environment.sun.w;
-    if(knee>0. && mat.params.z<0.5){
+    if(knee>0. && lit){
         // Smooth roll-off on lit surfaces only. Keep unlit UI/sky and midtones intact.
         let over=max(rgb-vec3<f32>(knee),vec3<f32>(0.));
         rgb=min(rgb,vec3<f32>(knee))+over*(1.-knee)/(over+vec3<f32>(1.-knee));
     }
     if(scene.render_settings.x>0.5){rgb=select(1.055*pow(max(rgb,vec3<f32>(0.)),vec3<f32>(1./2.4))-0.055,12.92*rgb,rgb<=vec3<f32>(0.0031308));}
-    return vec4<f32>(rgb,base.a);
+    return vec4<f32>(rgb,alpha);
+}
+@fragment fn fs(i:Out,@builtin(front_facing) front:bool)->@location(0) vec4<f32>{
+    if(contact_cutout_discards(i.world)){discard;}
+    let base_uv=tex_uv(i,mat.flags.y);
+    let mr_uv=tex_uv(i,mat.flags.z);
+    let base=sample_base(base_uv)*i.color*mat.color;
+    let orm=textureSample(mr,mr_sampler,mr_uv);
+    let surf=surface_normal(i,front);
+    if(base.a<mat.params.w){discard;}
+    var rgb=base.rgb;
+    if(mat.params.z<0.5){
+        rgb=shade_lit(i,base,orm,surf);
+    }
+    return finish_color(rgb,base.a,mat.params.z<0.5);
+}
+@fragment fn fs_unlit(i:Out,@builtin(front_facing) front:bool)->@location(0) vec4<f32>{
+    if(contact_cutout_discards(i.world)){discard;}
+    let base_uv=tex_uv(i,mat.flags.y);
+    let base=sample_base(base_uv)*i.color*mat.color;
+    if(base.a<mat.params.w){discard;}
+    return finish_color(base.rgb,base.a,false);
+}
+// Lit materials without cutouts, virtual texturing or alpha cutoff.
+@fragment fn fs_opaque(i:Out,@builtin(front_facing) front:bool)->@location(0) vec4<f32>{
+    let base_uv=tex_uv(i,mat.flags.y);
+    let mr_uv=tex_uv(i,mat.flags.z);
+    let base=textureSample(tex,samp,base_uv)*i.color*mat.color;
+    let orm=textureSample(mr,mr_sampler,mr_uv);
+    let surf=surface_normal(i,front);
+    if(base.a<mat.params.w){discard;}
+    return finish_color(shade_lit(i,base,orm,surf),base.a,true);
 }

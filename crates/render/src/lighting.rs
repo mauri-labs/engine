@@ -385,7 +385,7 @@ impl Shadow {
         });
         let lightmaps = uniform(device, "Planar lightmaps", LIGHTMAP_BYTES);
         let cube = super::reflection::Pair::empty(device);
-        let (view, bind) = Self::target(device, &layout, &sampler, &lightmaps, &cube, 1);
+        let (view, bind) = Self::target(device, &layout, &sampler, &lightmaps, &cube, 1, false);
         Self {
             layout,
             view,
@@ -406,6 +406,7 @@ impl Shadow {
         lightmaps: &Buffer,
         cube: &super::reflection::Pair,
         side: u32,
+        copy_depth: bool,
     ) -> (TextureView, BindGroup) {
         let view = device
             .create_texture(&TextureDescriptor {
@@ -419,7 +420,8 @@ impl Shadow {
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Depth24Plus,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING
+                    | if copy_depth { TextureUsages::COPY_DST } else { TextureUsages::empty() },
                 view_formats: &[],
             })
             .create_view(&Default::default());
@@ -497,17 +499,25 @@ impl Shadow {
         }
         Ok(())
     }
-    pub fn set_enabled(&mut self, device: &Device, enabled: bool) {
-        if enabled != self.enabled {
+    pub fn set_enabled(&mut self, device: &Device, enabled: bool, auxiliary: bool, copy_depth: bool) {
+        // A mirror can opt out of shadows without evicting the main view's
+        // atlas. A regular unshadowed frame still releases full-size depth.
+        self.enabled = enabled;
+        if auxiliary && !enabled {
+            return;
+        }
+        let side = if enabled { crate::cascades::SHADOW_MAP_SIDE } else { 1 };
+        let texture = self.view.texture();
+        if texture.width() != side || (enabled && copy_depth && !texture.usage().contains(TextureUsages::COPY_DST)) {
             (self.view, self.bind) = Self::target(
                 device,
                 &self.layout,
                 &self.sampler,
                 &self.lightmaps,
                 &self.cube,
-                if enabled { 1024 } else { 1 },
+                side,
+                enabled && copy_depth,
             );
-            self.enabled = enabled;
         }
     }
 }

@@ -15,6 +15,8 @@ mod crowd_quality;
 mod mesh_page;
 mod mesh_bounds;
 mod depth_batch;
+mod static_shadow;
+mod forward_order;
 use depth_batch::Depth;
 mod page_atlas;
 mod pose_points;
@@ -198,6 +200,7 @@ struct MaterialTargetSource {
     paged: bool,
 }
 struct SurfaceMaterial {
+    pipeline: usize,
     opaque_depth: bool,
     bind: BindGroup,
     mode: usize,
@@ -277,6 +280,7 @@ pub const DIRECT_LIGHT_RECEIVER_SUN: u8 = 1 << 4;
 /// All direct receivers enabled; used when no per-entity override is stored.
 pub const DIRECT_LIGHT_RECEIVER_MASK_ALL: u8 = 0x1F;
 struct Draw<'a> {
+    static_shadow: bool,
     atlas:f32,
     direct_light_mask: f32,
     model: &'a Model,
@@ -319,6 +323,7 @@ pub struct Renderer {
     view_targets: HashMap<String, AssetTarget>,
     costs: Vec<ModelCost>,
     shadow: Shadow,
+    static_shadow: static_shadow::Cache,
     near_shadow_radius: Option<f32>,
     near_shadow_extent: Option<f32>,
     near_shadow_globals: Option<(Buffer, BindGroup)>,
@@ -337,6 +342,8 @@ pub struct Renderer {
     last_triangles: u64,
     instances: Buffer,
     cap: usize,
+    forward_order: forward_order::Order,
+    batches: Vec<(usize, usize)>,
     instance_cache: Vec<InstanceData>,
     direct_light_receiver_overrides: HashMap<String, u8>,
     incremental_uploads: bool,
@@ -676,7 +683,13 @@ impl Renderer {
             push_constant_ranges: &[],
         });
         let mut pipelines = Vec::new();
-        for blend in [false, true] {
+        // Four generic modes, the same four unlit modes and two opaque
+        // modes. Keep the old state index separate for ordering and depth.
+        for (entry, blend) in [
+            ("fs", false), ("fs", true),
+            ("fs_unlit", false), ("fs_unlit", true),
+            ("fs_opaque", false),
+        ] {
             for double in [false, true] {
                 pipelines.push(device.create_render_pipeline(&RenderPipelineDescriptor {
                     label: Some("Forward material"),
@@ -689,7 +702,7 @@ impl Renderer {
                     },
                     fragment: Some(FragmentState {
                         module: &shader,
-                        entry_point: Some("fs"),
+                        entry_point: Some(entry),
                         compilation_options: Default::default(),
                         targets: &[Some(ColorTargetState {
                             format,
@@ -785,6 +798,7 @@ impl Renderer {
             white,
             empty_page_table,
             shadow,
+            static_shadow: Default::default(),
             near_shadow_radius: None,
             near_shadow_extent: None,
             near_shadow_globals: None,
@@ -807,6 +821,8 @@ impl Renderer {
             instances: buf,
             cap: 1,
             exposure: Default::default(),
+            forward_order: Default::default(),
+            batches: Vec::new(),
             instance_cache: Vec::new(),
             direct_light_receiver_overrides: HashMap::new(),
             incremental_uploads: true,
@@ -950,10 +966,20 @@ impl Renderer {
             normal_sampler: normal_sampler.clone(),
             paged: page_atlas.is_some(),
         });
+        let mode = 2 * (m.blend as usize) + m.double_sided as usize;
+        let opaque_depth = !m.blend && m.cutoff < 0. && !m.contact_cutout;
+        let pipeline = mode + if m.unlit {
+            4
+        } else if opaque_depth && page_atlas.is_none() {
+            8
+        } else {
+            0
+        };
         SurfaceMaterial {
-            opaque_depth: !m.blend && m.cutoff < 0. && !m.contact_cutout,
+            pipeline,
+            opaque_depth,
             bind,
-            mode: 2 * (m.blend as usize) + m.double_sided as usize,
+            mode,
             target_source,
         }
     }
@@ -1254,6 +1280,7 @@ impl Renderer {
             }
             entry.bound = true;
         }
+        if let Some(timer) = &mut self.timer { timer.tag_asset(key); }
         let result = entry
             .target
             .render_linear(self, frame, time)
@@ -1265,7 +1292,9 @@ impl Renderer {
         if key != "box" && key != "sphere" {
             self.crowd.invalidate(key);
             self.view_targets.remove(key);
-            self.models.remove(key);
+            if self.models.remove(key).is_some() {
+                self.static_shadow.reset();
+            }
         }
     }
     /// On-demand per-model attribution. The shared white texture and instance/skin
@@ -1301,7 +1330,7 @@ impl Renderer {
         let vb: u64 = self.models.values().map(Model::vertex_bytes).sum();
         let ib: u64 = self.models.values().map(Model::index_bytes).sum();
         let textures: u64 = 4 + self.models.values().map(Model::material_texture_bytes).sum::<u64>();
-        serde_json::json!({"backend":self.backend,"width":self.width,"height":self.height,
+        let mut stats = serde_json::json!({"backend":self.backend,"width":self.width,"height":self.height,
             "samples":self.samples,"extraAttachmentBytesEstimate":if self.samples>1 {self.width as u64*self.height as u64*4*(2*self.samples as u64-1)}else{0},
             "reflectionBytes":self.shadow.cube.bytes(),"reflectionActive":self.shadow.cube.first.source.is_some(),"reflectionCount":usize::from(self.shadow.cube.first.source.is_some())+usize::from(self.shadow.cube.second.is_some()),"lightmapCount":self.lightmap.len(),"lightmapTexels":self.lightmap.iter().map(|m|m.pixels.len()).sum::<usize>(),"lightmapUniformCapacityBytes":lighting::LIGHTMAP_BYTES,
             "physicsDebugLines":self.debug_lines.len(), "assetInputBytesTotal":self.asset_input_total, "assetGeometryTextureBytesTotal":self.asset_geometry_texture_total,
@@ -1311,7 +1340,10 @@ impl Renderer {
             "approachSamples":self.crowd.approach_samples,"contactSamples":self.crowd.contact_samples,"sampledActors":self.crowd.sampled,"reusedActors":self.crowd.reused,
             "shadowActors":if self.shadow.enabled {self.crowd.shadowed}else{0},
             "poseCacheBytes":self.crowd.bytes(),"paletteUploadBytes":self.palette_upload_bytes,
-            "shadowPixels":if self.shadow.enabled {1024*1024}else{1},"shadowCascadeTiles":self.shadow_cascade_tiles,"shadowLocalFaces":if self.local_shadow_globals.is_some(){6}else{0},"depthPixels":self.width as u64*self.height as u64,"drawCalls":self.last_draws,"visibleInstances":self.last_instances,"triangles":self.last_triangles})
+            "staticShadowBytes":self.static_shadow.bytes(),"staticShadowHit":self.static_shadow.hit,
+            "shadowPixels":self.shadow.view.texture().width().pow(2),"shadowCascadeTiles":self.shadow_cascade_tiles,"shadowLocalFaces":if self.local_shadow_globals.is_some(){6}else{0},"depthPixels":self.width as u64*self.height as u64,"drawCalls":self.last_draws,"visibleInstances":self.last_instances,"triangles":self.last_triangles});
+        stats["opaqueDepthSwaps"] = self.forward_order.swaps.into();
+        stats
     }
     pub fn set_physics_debug(
         &mut self,
@@ -1562,8 +1594,12 @@ impl Renderer {
         let aspect = self.width as f32 / self.height as f32;
         let proj = cam.projection_matrix(aspect);
         let clip = proj * scene_buffer::view(eye, dir);
-        self.shadow
-            .set_enabled(&self.device, frame.lighting.shadows);
+        self.shadow.set_enabled(
+            &self.device, frame.lighting.shadows, self.linear_output, !self.static_shadow.ids.is_empty(),
+        );
+        if !self.shadow.enabled && !self.linear_output {
+            self.static_shadow.reset();
+        }
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
         let planes = view_target::cull_planes(clip, self.target_scissor, self.width, self.height);
@@ -1628,6 +1664,8 @@ impl Renderer {
                 .get(e.id.as_str())
                 .copied()
                 .unwrap_or(DIRECT_LIGHT_RECEIVER_MASK_ALL) as f32;
+            let fixed = self.shadow.enabled && model.original_indices
+                && self.static_shadow.ids.contains(&e.id);
             let (mut forward_entity,mut shadow_entity)=(false,false);
             let mut append = |index: usize, matrix: Mat4, palette: usize, casts_shadow:bool, bounds:Option<(Vec3,Vec3)>| {
                 let mesh = &model.meshes[index];
@@ -1657,6 +1695,8 @@ impl Renderer {
                 forward_entity |= visible;
                 shadow_entity |= self.shadow.enabled && casts_shadow && model.mats[mesh.mat].mode < 2;
                 draws.push(Draw {
+                    static_shadow: fixed && casts_shadow && palette == 0
+                        && model.mats[mesh.mat].opaque_depth && !matches!(mesh.depth, Depth::Member),
                     atlas,
                     direct_light_mask,
                     model,
@@ -1832,6 +1872,23 @@ impl Renderer {
                 ka.cmp(&kb)
             }
         });
+        // Group once for every shadow tile and the forward pass. Retain the
+        // stable order of coplanar opaque and back-to-front transparent draws.
+        self.batches.clear();
+        let mut start = 0;
+        while start < draws.len() {
+            let k = key(&draws[start]);
+            let mut end = start + 1;
+            // Cache membership splits depth batches, but must never reorder
+            // otherwise identical coplanar instances in the colour pass.
+            while end < draws.len() && key(&draws[end]) == k
+                && draws[start].static_shadow == draws[end].static_shadow
+            {
+                end += 1;
+            }
+            self.batches.push((start, end));
+            start = end;
+        }
         if draws.len() > self.cap {
             self.cap = draws.len().next_power_of_two();
             self.instances = instances(&self.device, self.cap);
@@ -1891,112 +1948,150 @@ impl Renderer {
             .as_mut()
             .and_then(|t| t.begin(self.shadow.enabled));
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.static_shadow.hit = false;
         if self.shadow.enabled {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Shadow atlas"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                    view: &self.shadow.view,
-                    depth_ops: Some(Operations {
-                        load: LoadOp::Clear(1.),
-                        store: StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: timing.map(|_| self.timer.as_ref().unwrap().writes(0)),
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.shadow.pipeline);
-
-            let side = cascades::SHADOW_MAP_SIDE as f32;
-            let tile = side * cascades::TILE_WIDTH;
-            enum Tile { Near, Far, Point }
-            let (caster_planes, count) = mesh_bounds::caster_planes(planes, shadow_views.far, tile);
-            let caster_planes = &caster_planes[..count];
-            let mut opaque_pass = false;
-            let mut draw_tile = |(buffer, bind): &(Buffer, BindGroup), light_vp, x, y, width, height, kind: Tile| {
-                let mut shadow_globals = frame.lighting.globals(light_vp, eye, false, &shadow_views);
-                Self::write_contact_cutouts(&self.contact_cutouts, &mut shadow_globals);
-                self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&shadow_globals));
-                pass.set_bind_group(0, bind, &[]);
-                pass.set_viewport(x, y, width, height, 0., 1.);
-                let mut start = 0;
-                while start < draws.len() {
-                    let d = &draws[start];
-                    let k = key(d);
-                    let mut end = start + 1;
-                    while end < draws.len() && key(&draws[end]) == k {
-                        end += 1;
-                    }
-                    if k.0 < 2 && d.casts_shadow {
-                        let mesh = &d.model.meshes[d.mesh];
-                        // A whole rigid mesh contributes one depth draw for all
-                        // opaque parts. Alpha-tested, skinned and alternate index
-                        // geometry retain their actual texture and topology.
-                        let depth = if d.palette == 0 && d.model.original_indices {
-                            &mesh.depth
-                        } else {
-                            &Depth::Single
-                        };
-                        let (center, half) = match depth {
-                            Depth::Member => { start = end; continue; }
-                            Depth::Batch(b) => (b.center, b.half),
-                            Depth::Single => (mesh.center, mesh.half),
-                        };
-                        // Point-light faces have a perspective projection. For the
-                        // sun, cull the near tile and off-screen far casters only.
-                        if d.palette == 0 && !matches!(kind, Tile::Point) && !draws[start..end].iter().any(|item| {
-                            if matches!(kind, Tile::Near) {
-                                mesh_bounds::in_tile(light_vp * item.matrix, center, half)
-                            } else {
-                                item.visible || mesh_bounds::visible(caster_planes, item.matrix, center, half)
-                            }
-                        }) {
-                            start = end;
-                            continue;
-                        }
-                        let compact = matches!(depth, Depth::Batch(_));
-                        if compact != opaque_pass {
-                            opaque_pass = compact;
-                            pass.set_pipeline(if compact { &self.shadow.opaque_pipeline } else { &self.shadow.pipeline });
-                        }
-                        let (vertices, indices, fmt, n) = if let Depth::Batch(b) = depth {
-                            (&b.v, &b.i, IndexFormat::Uint32, b.n)
-                        } else {
-                            pass.set_bind_group(1, &d.model.mats[mesh.mat].bind, &[]);
-                            pass.set_bind_group(2, &self.palettes[d.palette].1, &[]);
-                            (&mesh.v, &mesh.i, mesh.fmt, mesh.n)
-                        };
-                        pass.set_vertex_buffer(0, vertices.slice(..));
-                        pass.set_vertex_buffer(
-                            1,
-                            self.instances.slice(
-                                (start * size_of::<InstanceData>()) as u64
-                                    ..(end * size_of::<InstanceData>()) as u64,
-                            ),
-                        );
-                        pass.set_index_buffer(indices.slice(..), fmt);
-                        pass.draw_indexed(0..n, 0, 0..(end - start) as u32);
-                        self.costs[d.model.cost_slot].shadow.submit(n, end - start);
-                        self.last_draws += 1;
-                        self.last_triangles += (n as u64 / 3) * (end - start) as u64;
-                    }
-                    start = end;
+            let cache = self.static_shadow.prepare(&self.device, &shadow_views, &draws);
+            let rebuild = cache.is_some() && !self.static_shadow.hit;
+            for baking in [true, false] {
+                if baking && !rebuild {
+                    continue;
                 }
-            };
-            let sun_height = if local_views.is_some() { side * 0.5 } else { side };
-            if let Some(near) = &self.near_shadow_globals {
-                draw_tile(near, shadow_views.near, 0., 0., tile, sun_height, Tile::Near);
-                draw_tile(&self.shadow.globals, shadow_views.far, tile, 0., tile, sun_height, Tile::Far);
-            } else {
-                draw_tile(&self.shadow.globals, shadow_views.far, 0., 0., side, sun_height, Tile::Far);
-            }
-            if let (Some(views), Some(bindings)) = (local_views, &self.local_shadow_globals) {
-                let face = side * 0.25;
-                for (i, (view, binding)) in views.into_iter().zip(bindings).enumerate() {
-                    let x = (i % 4) as f32 * face;
-                    let y = sun_height + (i / 4) as f32 * face;
-                    draw_tile(binding, view, x, y, face, face, Tile::Point);
+                let mut load = LoadOp::Clear(1.);
+                if let Some(source) = cache.as_ref().filter(|_| !baking) {
+                    encoder.copy_texture_to_texture(
+                        source.texture().as_image_copy(),
+                        self.shadow.view.texture().as_image_copy(),
+                        source.texture().size(),
+                    );
+                    load = LoadOp::Load;
+                }
+                let mut writes = timing.map(|_| self.timer.as_ref().unwrap().writes(0));
+                if let Some(times) = &mut writes {
+                    if baking {
+                        times.end_of_pass_write_index = None;
+                    } else if rebuild {
+                        times.beginning_of_pass_write_index = None;
+                    }
+                }
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some(if baking { "Static far casters" } else { "Shadow atlas" }),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: if baking { cache.as_ref().unwrap() } else { &self.shadow.view },
+                        depth_ops: Some(Operations {
+                            load,
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: writes,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&self.shadow.pipeline);
+
+                let side = cascades::SHADOW_MAP_SIDE as f32;
+                let tile = side * cascades::TILE_WIDTH;
+                enum Tile { Near, Far, Point }
+                let (caster_planes, count) = mesh_bounds::caster_planes(planes, shadow_views.far, tile);
+                let caster_planes = &caster_planes[..count];
+                let mut opaque_pass = false;
+                let mut draw_tile = |(buffer, bind): &(Buffer, BindGroup), light_vp, x, y, width, height, kind: Tile| {
+                    let mut shadow_globals = frame.lighting.globals(light_vp, eye, false, &shadow_views);
+                    Self::write_contact_cutouts(&self.contact_cutouts, &mut shadow_globals);
+                    self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&shadow_globals));
+                    pass.set_bind_group(0, bind, &[]);
+                    pass.set_viewport(x, y, width, height, 0., 1.);
+                    let mut batches = self.batches.iter().copied().peekable();
+                    while let Some((start, mut end)) = batches.next() {
+                        let d = &draws[start];
+                        let cached = d.static_shadow && matches!(kind, Tile::Far);
+                        if baking != cached { continue; }
+                        if d.casts_shadow && d.model.mats[d.model.meshes[d.mesh].mat].mode < 2 {
+                            let mesh = &d.model.meshes[d.mesh];
+                            // A whole rigid mesh contributes one depth draw for all
+                            // opaque parts. Alpha-tested, skinned and alternate index
+                            // geometry retain their actual texture and topology.
+                            let depth = if d.palette == 0 && d.model.original_indices {
+                                &mesh.depth
+                            } else {
+                                &Depth::Single
+                            };
+                            let (center, half) = match depth {
+                                Depth::Member => continue,
+                                Depth::Batch(b) => (b.center, b.half),
+                                Depth::Single => (mesh.center, mesh.half),
+                            };
+                            // Point-light faces have a perspective projection. For the
+                            // sun, cull the near tile and off-screen far casters only.
+                            let contributes = |first, last| {
+                                baking || d.palette != 0 || matches!(kind, Tile::Point)
+                                    || draws[first..last].iter().any(|item| {
+                                        if matches!(kind, Tile::Near) {
+                                            mesh_bounds::in_tile(light_vp * item.matrix, center, half)
+                                        } else {
+                                            item.visible || mesh_bounds::visible(caster_planes, item.matrix, center, half)
+                                        }
+                                    })
+                            };
+                            if !contributes(start, end) {
+                                continue;
+                            }
+                            // The camera splits visible and hidden instances. Join
+                            // adjacent survivors only after each passes tile culling.
+                            while let Some(&(next, last)) = batches.peek() {
+                                let other = &draws[next];
+                                if !other.casts_shadow || other.model.cost_slot != d.model.cost_slot
+                                    || other.mesh != d.mesh || other.palette != d.palette
+                                    || (matches!(kind, Tile::Far) && other.static_shadow != d.static_shadow)
+                                    || !contributes(next, last)
+                                {
+                                    break;
+                                }
+                                end = last;
+                                batches.next();
+                            }
+                            let compact = matches!(depth, Depth::Batch(_));
+                            if compact != opaque_pass {
+                                opaque_pass = compact;
+                                pass.set_pipeline(if compact { &self.shadow.opaque_pipeline } else { &self.shadow.pipeline });
+                            }
+                            let (vertices, indices, fmt, n) = if let Depth::Batch(b) = depth {
+                                (&b.v, &b.i, IndexFormat::Uint32, b.n)
+                            } else {
+                                pass.set_bind_group(1, &d.model.mats[mesh.mat].bind, &[]);
+                                pass.set_bind_group(2, &self.palettes[d.palette].1, &[]);
+                                (&mesh.v, &mesh.i, mesh.fmt, mesh.n)
+                            };
+                            pass.set_vertex_buffer(0, vertices.slice(..));
+                            pass.set_vertex_buffer(
+                                1,
+                                self.instances.slice(
+                                    (start * size_of::<InstanceData>()) as u64
+                                        ..(end * size_of::<InstanceData>()) as u64,
+                                ),
+                            );
+                            pass.set_index_buffer(indices.slice(..), fmt);
+                            pass.draw_indexed(0..n, 0, 0..(end - start) as u32);
+                            self.costs[d.model.cost_slot].shadow.submit(n, end - start);
+                            self.last_draws += 1;
+                            self.last_triangles += (n as u64 / 3) * (end - start) as u64;
+                        }
+                    }
+                };
+                let sun_height = if local_views.is_some() { side * 0.5 } else { side };
+                if let Some(near) = &self.near_shadow_globals {
+                    if !baking { draw_tile(near, shadow_views.near, 0., 0., tile, sun_height, Tile::Near); }
+                    draw_tile(&self.shadow.globals, shadow_views.far, tile, 0., tile, sun_height, Tile::Far);
+                } else {
+                    draw_tile(&self.shadow.globals, shadow_views.far, 0., 0., side, sun_height, Tile::Far);
+                }
+                if let (false, Some(views), Some(bindings)) = (baking, local_views, &self.local_shadow_globals) {
+                    let face = side * 0.25;
+                    for (i, (view, binding)) in views.into_iter().zip(bindings).enumerate() {
+                        let x = (i % 4) as f32 * face;
+                        let y = sun_height + (i / 4) as f32 * face;
+                        draw_tile(binding, view, x, y, face, face, Tile::Point);
+                    }
                 }
             }
         }
@@ -2033,26 +2128,30 @@ impl Renderer {
             pass.set_bind_group(0, &self.camera.1, &[]);
             pass.set_bind_group(3, &self.shadow.bind, &[]);
             let stride = size_of::<InstanceData>() as u64;
-            let mut start = 0;
-            while start < draws.len() {
+            let mut active_pipeline = None;
+            let mut active_material = None;
+            let mut active_palette = None;
+            self.forward_order.prepare(&draws, &self.batches, eye, dir, proj);
+            for (start, end) in self.forward_order.ranges() {
                 let d = &draws[start];
-                let k = key(d);
-                let mut end = start + 1;
-                while end < draws.len() && key(&draws[end]) == k {
-                    end += 1;
-                }
-                if !d.visible {
-                    start = end;
-                    continue;
-                }
                 let mesh = &d.model.meshes[d.mesh];
                 self.costs[d.model.cost_slot].forward.submit(mesh.n,end-start);
                 self.last_draws += 1;
                 self.last_triangles += (mesh.n as u64 / 3) * (end - start) as u64;
                 let mat = &d.model.mats[mesh.mat];
-                pass.set_pipeline(&self.pipelines[mat.mode]);
-                pass.set_bind_group(1, &mat.bind, &[]);
-                pass.set_bind_group(2, &self.palettes[d.palette].1, &[]);
+                if active_pipeline != Some(mat.pipeline) {
+                    pass.set_pipeline(&self.pipelines[mat.pipeline]);
+                    active_pipeline = Some(mat.pipeline);
+                }
+                let binding = (d.model.cost_slot, mesh.mat);
+                if active_material != Some(binding) {
+                    pass.set_bind_group(1, &mat.bind, &[]);
+                    active_material = Some(binding);
+                }
+                if active_palette != Some(d.palette) {
+                    pass.set_bind_group(2, &self.palettes[d.palette].1, &[]);
+                    active_palette = Some(d.palette);
+                }
                 pass.set_vertex_buffer(0, mesh.v.slice(..));
                 pass.set_vertex_buffer(
                     1,
@@ -2061,7 +2160,6 @@ impl Renderer {
                 );
                 pass.set_index_buffer(mesh.i.slice(..), mesh.fmt);
                 pass.draw_indexed(0..mesh.n, 0, 0..(end - start) as u32);
-                start = end;
             }
             if self.debug_lines.len() != 0 {
                 self.debug_lines.draw(&mut pass, &self.camera.1);
@@ -2079,6 +2177,9 @@ impl Renderer {
         Ok(())
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod static_shadow_tests;
 
 #[cfg(test)]
 mod render_to_asset_tests {
@@ -2148,7 +2249,7 @@ mod render_to_asset_tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn build_quad_glb(unlit: bool, alpha_mode: &str, multi_material: bool) -> Vec<u8> {
+    pub(super) fn build_quad_glb(unlit: bool, alpha_mode: &str, multi_material: bool) -> Vec<u8> {
         let mut bin = Vec::new();
         let positions: [[f32; 3]; 3] = [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]];
         let normals: [[f32; 3]; 3] = [[0., 0., 1.]; 3];
