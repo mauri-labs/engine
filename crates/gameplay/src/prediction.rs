@@ -24,6 +24,12 @@ pub trait Simulation: Sized {
     /// Read visual poses in stable slot order.
     fn write_poses(&mut self, out: &mut [<Self::Layout as PoseLayout>::Pose]);
 
+    /// Optional authoritative position for detecting discontinuities between
+    /// draws. Supply the same world coordinates as PoseLayout::position.
+    fn authority_position(_authority: &Self::Authority, _slot: usize) -> Option<[f32; 3]> {
+        None
+    }
+
     /// Combine a speculative preview with authoritative channels the preview
     /// cannot represent. The default treats a preview as a complete input.
     fn merge_preview(_confirmed: Self::Input, preview: Self::Input) -> Self::Input {
@@ -201,6 +207,8 @@ pub struct BranchPrediction<S: Simulation, const SLOTS: usize> {
     phase: f32,
     borrowed: bool,
     received: bool,
+    positions: [Option<[f32; 3]>; SLOTS],
+    confirmations: usize,
     smoothing: PoseCorrection<SLOTS>,
     remote_previews: RemotePreviews<S::Input, SLOTS>,
     stale_remote: [Option<S::Input>; SLOTS],
@@ -236,6 +244,8 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             phase: 0.,
             borrowed: false,
             received: false,
+            positions: [None; SLOTS],
+            confirmations: 0,
             smoothing: PoseCorrection::new(config.teleport_distance, config.correction_seconds),
             remote_previews: RemotePreviews::new(),
             stale_remote: [None; SLOTS],
@@ -319,7 +329,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         ) {
             let affected_end = end.min(self.remaining.len());
             let merged = S::merge_preview(self.confirmed[remote], input);
-            if self.branch.is_some()
+            if self.branch().is_some()
                 && (first_changed..affected_end).any(|idx| self.remaining[idx][remote] != merged)
             {
                 self.invalid = true;
@@ -336,7 +346,9 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
     }
 
     pub fn branch(&self) -> Option<&S> {
-        self.branch.as_ref()
+        self.branch
+            .as_ref()
+            .or_else(|| self.restore.as_ref().map(|pass| &pass.solver))
     }
 
     pub fn pending(&self) -> usize {
@@ -355,7 +367,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         self
     }
 
-    /// Remaining private restore work. The visible branch still covers pending().
+    /// Remaining restore work. A teleport immediately shows the restored prefix.
     pub fn replay_backlog(&self) -> usize {
         self.restore_frames.len()
     }
@@ -421,6 +433,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         self.confirmed = [S::Input::default(); SLOTS];
         self.confirmed[..count].copy_from_slice(inputs);
         self.received = true;
+        self.confirmations = self.confirmations.saturating_add(1);
         self.remote_previews.truncate_seats(count);
         if self.local_slot.is_some_and(|slot| slot >= count) {
             self.remote_previews.clear();
@@ -447,7 +460,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             return;
         }
 
-        if self.branch.is_some()
+        if self.branch().is_some()
             && !self
                 .pop_pending()
                 .is_some_and(|frame| frame[..count] == *inputs)
@@ -462,7 +475,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             .local_slot(count)
             .map(|slot| (slot, inputs[slot]));
 
-        if self.branch.is_none() {
+        if self.branch().is_none() {
             if let Some((_, confirmed_local)) = local {
                 self.delay
                     .observe_confirm(confirmed_local, true, None, self.config.max_lead_ticks);
@@ -523,11 +536,9 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
 
     /// Mark an existing branch stale without consuming an authority frame.
     pub fn invalidate(&mut self) {
+        self.invalid |= self.branch().is_some();
         self.restore = None;
         self.restore_frames.clear();
-        if self.branch.is_some() {
-            self.invalid = true;
-        }
     }
 
     /// Suspend projection, retaining the latest confirmation and counters.
@@ -544,6 +555,8 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         self.phase = 0.;
         self.borrowed = false;
         self.smoothing.clear();
+        self.positions = [None; SLOTS];
+        self.confirmations = 0;
         self.remote_previews.clear();
         self.stale_remote = [None; SLOTS];
         self.local_slot = None;
@@ -608,6 +621,34 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         Some(self.remaining.len())
     }
 
+    // Compare authority to authority. Comparing a predicted pose against the
+    // latest committed one would treat normal lead at speed as a teleport.
+    fn sample_authority(&mut self, authority: &S::Authority, count: usize) {
+        let ticks = std::mem::take(&mut self.confirmations).max(1);
+        let threshold = self.config.teleport_distance * ticks as f32;
+        let mut jumped = false;
+        for slot in 0..count {
+            let next = S::authority_position(authority, slot);
+            if let (Some(prev), Some(now)) = (self.positions[slot], next) {
+                let distance_sq = (0..3).map(|i| (now[i] - prev[i]).powi(2)).sum::<f32>();
+                if distance_sq > threshold * threshold {
+                    self.smoothing.snap_slot(slot);
+                    jumped = true;
+                }
+            }
+            self.positions[slot] = next;
+        }
+        if jumped && self.branch().is_some() {
+            self.invalidate();
+            // A stale visual solver is unsafe after recovery. Expose the
+            // restored prefix immediately while retaining all local inputs.
+            self.branch = None;
+            if !self.remaining.is_empty() {
+                self.corrections += 1;
+            }
+        }
+    }
+
     /// Restore and replay when required, then extend the live branch up to
     /// the configured budgets. The caller supplies the current committed state
     /// and its active slot count. A zero lead suspends projection.
@@ -632,6 +673,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
         }
         self.note_local_slot(slot);
         self.roster = count;
+        self.sample_authority(authority, count);
         self.remote_previews.truncate_seats(count);
         if self.input_delay {
             self.delay.note_slot(slot);
@@ -731,13 +773,15 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
                     restore.solver.write_poses(&mut corrected[..count]);
                     self.smoothing
                         .correct::<S::Layout>(&old[..count], &corrected[..count]);
+                    self.corrections += 1;
                 }
                 self.branch = Some(restore.solver);
                 self.invalid = restore.dirty;
-                self.corrections += 1;
             }
         }
-        let branch = self.branch.get_or_insert_with(|| S::fork(authority));
+        if self.branch.is_none() && self.restore.is_none() {
+            self.branch = Some(S::fork(authority));
+        }
 
         let added = desired - pending;
         if added == 0 {
@@ -762,6 +806,7 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
             self.restore_frames
                 .extend(self.remaining.iter().skip(pending).copied());
         }
+        let branch = self.branch.as_mut()?;
         branch.advance(
             self.remaining
                 .iter()
@@ -773,7 +818,11 @@ impl<S: Simulation, const SLOTS: usize> BranchPrediction<S, SLOTS> {
 
     /// Write speculative poses and apply the current visual residual in place.
     pub fn render(&mut self, poses: &mut [Pose<S>], dt: f32) {
-        if let Some(branch) = &mut self.branch {
+        let visible = self
+            .branch
+            .as_mut()
+            .or_else(|| self.restore.as_mut().map(|pass| &mut pass.solver));
+        if let Some(branch) = visible {
             let count = poses.len().min(branch.active_slots()).min(SLOTS);
             branch.write_poses(&mut poses[..count]);
             self.smoothing.apply::<S::Layout>(&mut poses[..count], dt);
@@ -858,6 +907,7 @@ mod tests {
 
     struct HookSim {
         active: usize,
+        x: f32,
         batches: Vec<Vec<Vec<i32>>>,
     }
 
@@ -866,9 +916,10 @@ mod tests {
         type Input = i32;
         type Layout = DummyLayout;
 
-        fn fork(_authority: &Self::Authority) -> Self {
+        fn fork(authority: &Self::Authority) -> Self {
             Self {
                 active: 2,
+                x: authority.base as f32,
                 batches: Vec::new(),
             }
         }
@@ -888,8 +939,12 @@ mod tests {
 
         fn write_poses(&mut self, out: &mut [[f32; 3]]) {
             for pose in out {
-                *pose = [0.; 3];
+                *pose = [self.x, 0., 0.];
             }
+        }
+
+        fn authority_position(authority: &TestAuth, slot: usize) -> Option<[f32; 3]> {
+            (slot == 1).then_some([authority.base as f32, 0., 0.])
         }
 
         fn merge_preview(confirmed: i32, preview: i32) -> i32 {
@@ -966,6 +1021,56 @@ mod tests {
         pred.clear_projection();
         assert!(pred.note_local_sequence(1, 1));
         assert!(pred.confirm_sequenced(&[0, 0], &[0, 0]));
+    }
+
+    #[test]
+    fn batched_motion_below_per_tick_limit_does_not_trigger_teleport() {
+        let mut pred = BranchPrediction::<HookSim, 2>::new(test_config()).with_replay_budget(2);
+        pred.project(&TestAuth::new(0), 2, 0, 7, 0., 6);
+        for _ in 0..3 {
+            let frame = pred.remaining[0];
+            pred.confirm(&frame);
+        }
+        pred.project(&TestAuth::new(9), 2, 0, 7, 0., 6);
+        assert_eq!(pred.corrections, 0);
+        assert_eq!(pred.replayed, 0);
+    }
+
+    #[test]
+    fn recovery_replaces_stale_render_during_sliced_restore_and_keeps_commands() {
+        let mut pred = BranchPrediction::<HookSim, 2>::new(test_config()).with_replay_budget(2);
+        let auth = TestAuth::new(0);
+        pred.note_local_sequence(0, 1);
+        pred.project(&auth, 2, 0, 7, 0., 6);
+        pred.invalidate();
+        pred.project(&auth, 2, 0, 7, 0., 6);
+        assert_eq!(pred.replay_backlog(), 4);
+        pred.confirm_sequenced(&[0, 2], &[0, 1]);
+        let recovered = TestAuth::new(9);
+        let before = pred.replayed;
+        pred.project(&recovered, 2, 0, 7, 0., 6);
+        let mut poses = [[0.; 3]; 2];
+        pred.render(&mut poses, 1. / 60.);
+        assert_eq!(poses[1][0], 9.);
+        assert_eq!(pred.branch().unwrap().x, 9.);
+        assert_eq!(pred.corrections, 1);
+        assert_eq!(pred.replayed - before, 2);
+        assert_eq!(pred.pending(), 6);
+        for _ in 0..2 {
+            pred.project(&recovered, 2, 0, 7, 0., 6);
+        }
+        assert_eq!(pred.replay_backlog(), 0);
+        assert_eq!(pred.corrections, 1);
+        assert_eq!(
+            pred.branch()
+                .unwrap()
+                .batches
+                .iter()
+                .flatten()
+                .filter(|f| f[0] == 7)
+                .count(),
+            6
+        );
     }
 
     #[test]

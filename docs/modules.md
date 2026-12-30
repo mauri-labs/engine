@@ -61,7 +61,11 @@ leaves later commands queued, even if their controls are identical.
 
 Use `with_replay_budget` to bound solver replay per draw. The visible branch
 keeps taking fresh local steps while a private solver restores a complete
-snapshot. `replay_backlog()` counts private work only. Further divergences
+snapshot. `replay_backlog()` counts outstanding restore steps. Supply
+`Simulation::authority_position` for recovery detection. When displacement
+between samples exceeds `teleport_distance` times the number of confirmed
+ticks (minimum one), the first restored prefix is visible immediately.
+The old branch is discarded and pending commands stay queued. Further divergences
 during a pass trigger one new restore from current authority after the
 completed pass becomes visible. Once confirmations stabilize, the branch
 converges to the exact speculative state. New steps have a separate
