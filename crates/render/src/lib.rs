@@ -450,6 +450,12 @@ pub struct Renderer {
     last_draws: usize,
     last_instances: usize,
     last_triangles: u64,
+    #[cfg(feature = "opaque-depth-prefill")]
+    last_prefill_draws: usize,
+    #[cfg(feature = "opaque-depth-prefill")]
+    last_prefill_triangles: u64,
+    #[cfg(feature = "opaque-depth-prefill")]
+    opaque_depth_prefill: bool,
     instances: Buffer,
     cap: usize,
     forward_order: forward_order::Order,
@@ -546,6 +552,32 @@ fn attachment(device: &Device, width: u32, height: u32, format: TextureFormat, s
 fn forward_slot(samples: u32) -> usize {
     usize::from(samples == 4)
 }
+#[cfg(feature = "opaque-depth-prefill")]
+const OPAQUE_DEPTH_PREFILL_MIN_INDICES: u32 = 6000;
+#[cfg(feature = "opaque-depth-prefill")]
+const OPAQUE_DEPTH_PREFILL_MAX: usize = 8;
+#[cfg(feature = "opaque-depth-prefill")]
+const OPAQUE_PREFILL_PIPELINE: usize = 18;
+fn lit_pipeline(mode: usize, unlit: bool, opaque_depth: bool, contact_cutout: bool, paged: bool) -> usize {
+    mode + if unlit {
+        4
+    } else if opaque_depth && !paged {
+        8
+    } else if contact_cutout && !paged {
+        10
+    } else if paged && !contact_cutout {
+        14
+    } else {
+        0
+    }
+}
+#[cfg(feature = "opaque-depth-prefill")]
+fn opaque_prefill_candidate(visible: bool, palette: usize, pipeline: usize, indices: u32) -> bool {
+    visible
+        && palette == 0
+        && matches!(pipeline, 8 | 9)
+        && indices >= OPAQUE_DEPTH_PREFILL_MIN_INDICES
+}
 fn forward_pipelines(
     device: &Device,
     layout: &PipelineLayout,
@@ -554,12 +586,15 @@ fn forward_pipelines(
     samples: u32,
 ) -> Vec<RenderPipeline> {
     let mut pipelines = Vec::new();
-    // Four generic modes, the same four unlit modes and two opaque
-    // modes. Keep the old state index separate for ordering and depth.
+    // Four generic modes, the same four unlit modes, two opaque modes,
+    // four contact-lit modes and four paged-lit modes. Prefill pipelines
+    // append later on opt-in. Keep the old state index separate for ordering.
     for (entry, blend) in [
         ("fs", false), ("fs", true),
         ("fs_unlit", false), ("fs_unlit", true),
         ("fs_opaque", false),
+        ("fs_contact_lit", false), ("fs_contact_lit", true),
+        ("fs_paged_lit", false), ("fs_paged_lit", true),
     ] {
         for double in [false, true] {
             pipelines.push(device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -597,6 +632,53 @@ fn forward_pipelines(
                 cache: None,
             }));
         }
+    }
+    pipelines
+}
+#[cfg(feature = "opaque-depth-prefill")]
+fn opaque_prefill_pipelines(
+    device: &Device,
+    layout: &PipelineLayout,
+    shader: &ShaderModule,
+    format: TextureFormat,
+    samples: u32,
+) -> Vec<RenderPipeline> {
+    let mut pipelines = Vec::with_capacity(2);
+    for double in [false, true] {
+        pipelines.push(device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Forward opaque depth prefill"),
+            layout: Some(layout),
+            vertex: VertexState {
+                module: shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &vertex_layouts(),
+            },
+            fragment: Some(FragmentState {
+                module: shader,
+                entry_point: Some("fs_opaque_depth"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: ColorWrites::empty(),
+                })],
+            }),
+            primitive: PrimitiveState {
+                cull_mode: if double { None } else { Some(Face::Back) },
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth24Plus,
+                depth_write_enabled: true,
+                depth_compare: CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState {count:samples,..Default::default()},
+            multiview: None,
+            cache: None,
+        }));
     }
     pipelines
 }
@@ -949,6 +1031,12 @@ impl Renderer {
             last_draws: 0,
             last_instances: 0,
             last_triangles: 0,
+            #[cfg(feature = "opaque-depth-prefill")]
+            last_prefill_draws: 0,
+            #[cfg(feature = "opaque-depth-prefill")]
+            last_prefill_triangles: 0,
+            #[cfg(feature = "opaque-depth-prefill")]
+            opaque_depth_prefill: false,
             models: Default::default(),
             shadow_caster_proxies: Default::default(),
             shadow_proxy_models: Default::default(),
@@ -1121,13 +1209,13 @@ impl Renderer {
         });
         let mode = 2 * (m.blend as usize) + m.double_sided as usize;
         let opaque_depth = !m.blend && m.cutoff < 0. && !m.contact_cutout;
-        let pipeline = mode + if m.unlit {
-            4
-        } else if opaque_depth && page_atlas.is_none() {
-            8
-        } else {
-            0
-        };
+        let pipeline = lit_pipeline(
+            mode,
+            m.unlit,
+            opaque_depth,
+            m.contact_cutout,
+            page_atlas.is_some(),
+        );
         SurfaceMaterial {
             pipeline,
             opaque_depth,
@@ -1497,6 +1585,11 @@ impl Renderer {
             "staticShadowBytes":self.static_shadow.bytes(),"staticShadowHit":self.static_shadow.hit,
             "shadowPixels":self.shadow.view.texture().width().pow(2),"shadowCascadeTiles":self.shadow_cascade_tiles,"shadowLocalFaces":if self.local_shadow_globals.is_some(){6}else{0},"depthPixels":self.width as u64*self.height as u64,"drawCalls":self.last_draws,"visibleInstances":self.last_instances,"triangles":self.last_triangles});
         stats["opaqueDepthSwaps"] = self.forward_order.swaps.into();
+        #[cfg(feature = "opaque-depth-prefill")]
+        {
+            stats["opaqueDepthPrefillDraws"] = self.last_prefill_draws.into();
+            stats["opaqueDepthPrefillTriangles"] = self.last_prefill_triangles.into();
+        }
         stats
     }
     pub fn set_physics_debug(
@@ -1570,7 +1663,34 @@ impl Renderer {
             (samples > 1).then(|| attachment(&self.device, self.width, self.height, self.format, samples));
         self.view_targets.clear();
         self.debug_lines = Default::default();
+        #[cfg(feature = "opaque-depth-prefill")]
+        if self.opaque_depth_prefill {
+            self.ensure_opaque_prefill_pipelines();
+        }
         samples
+    }
+    /// Opt-in same-pass opaque depth prefill. Off by default; enabling creates
+    /// the current sample-mode pipelines once, and a later 1/4 switch fills the
+    /// other slot on demand.
+    #[cfg(feature = "opaque-depth-prefill")]
+    pub fn set_opaque_depth_prefill(&mut self, enabled: bool) {
+        self.opaque_depth_prefill = enabled;
+        if enabled {
+            self.ensure_opaque_prefill_pipelines();
+        }
+    }
+    #[cfg(feature = "opaque-depth-prefill")]
+    fn ensure_opaque_prefill_pipelines(&mut self) {
+        if self.pipelines.len() >= OPAQUE_PREFILL_PIPELINE + 2 {
+            return;
+        }
+        self.pipelines.extend(opaque_prefill_pipelines(
+            &self.device,
+            &self.forward_layout,
+            &self.forward_shader,
+            self.format,
+            self.samples,
+        ));
     }
     pub fn resize(&mut self, w: u32, h: u32) {
         let (w, h) = engine_embedded::gpu::surface_extent(w, h, self.surface_cap);
@@ -1816,6 +1936,26 @@ impl Renderer {
         if let Some(graphs) = pose_graphs {
             self.validate_pose_graphs(frame, graphs)?;
         }
+        let encoded = self.encode_draw(view, frame, time, pose_graphs)?;
+        self.submit_draw(encoded);
+        Ok(())
+    }
+
+    fn submit_draw(&mut self, (encoder, timing): (CommandEncoder, Option<usize>)) {
+        self.queue.submit(Some(encoder.finish()));
+        if let Some(i) = timing {
+            self.timer.as_ref().unwrap().submitted(i)
+        }
+        self.points.finish();
+    }
+
+    fn encode_draw(
+        &mut self,
+        view: &TextureView,
+        frame: &Frame,
+        time: f32,
+        pose_graphs: Option<&HashMap<&str, &asset::pose_graph::PoseGraph>>,
+    ) -> Result<(CommandEncoder, Option<usize>), String> {
         self.points.begin();
         self.reaches.begin(&frame.entities);
         let cam = &frame.camera;
@@ -2213,6 +2353,11 @@ impl Renderer {
         self.last_draws = 0;
         self.last_instances = draws.iter().filter(|d| d.visible).count();
         self.last_triangles = 0;
+        #[cfg(feature = "opaque-depth-prefill")]
+        {
+            self.last_prefill_draws = 0;
+            self.last_prefill_triangles = 0;
+        }
         let timing = self
             .timer
             .as_mut()
@@ -2402,6 +2547,49 @@ impl Renderer {
             let mut active_material = None;
             let mut active_palette = None;
             self.forward_order.prepare(&draws, &self.batches, eye, dir, proj);
+            #[cfg(feature = "opaque-depth-prefill")]
+            if self.opaque_depth_prefill {
+                let mut prefilled = 0;
+                for (start, end) in self.forward_order.ranges() {
+                    if prefilled == OPAQUE_DEPTH_PREFILL_MAX {
+                        break;
+                    }
+                    let d = &draws[start];
+                    let mesh = &d.model.meshes[d.mesh];
+                    let mat = &d.model.mats[mesh.mat];
+                    if !opaque_prefill_candidate(d.visible, d.palette, mat.pipeline, mesh.n) {
+                        continue;
+                    }
+                    let prefill = OPAQUE_PREFILL_PIPELINE + (mat.pipeline - 8);
+                    if active_pipeline != Some(prefill) {
+                        pass.set_pipeline(&self.pipelines[prefill]);
+                        active_pipeline = Some(prefill);
+                    }
+                    let binding = (d.model.cost_slot, mesh.mat);
+                    if active_material != Some(binding) {
+                        pass.set_bind_group(1, &mat.bind, &[]);
+                        active_material = Some(binding);
+                    }
+                    if active_palette != Some(d.palette) {
+                        pass.set_bind_group(2, &self.palettes[d.palette].1, &[]);
+                        active_palette = Some(d.palette);
+                    }
+                    pass.set_vertex_buffer(0, mesh.v.slice(..));
+                    pass.set_vertex_buffer(
+                        1,
+                        self.instances
+                            .slice(start as u64 * stride..end as u64 * stride),
+                    );
+                    pass.set_index_buffer(mesh.i.slice(..), mesh.fmt);
+                    pass.draw_indexed(0..mesh.n, 0, 0..(end - start) as u32);
+                    self.last_prefill_draws += 1;
+                    self.last_prefill_triangles += (mesh.n as u64 / 3) * (end - start) as u64;
+                    prefilled += 1;
+                }
+                active_pipeline = None;
+                active_material = None;
+                active_palette = None;
+            }
             for (start, end) in self.forward_order.ranges() {
                 let d = &draws[start];
                 let mesh = &d.model.meshes[d.mesh];
@@ -2439,12 +2627,7 @@ impl Renderer {
         if let Some(i) = timing {
             self.timer.as_ref().unwrap().resolve(i, &mut encoder)
         }
-        self.queue.submit(Some(encoder.finish()));
-        if let Some(i) = timing {
-            self.timer.as_ref().unwrap().submitted(i)
-        }
-        self.points.finish();
-        Ok(())
+        Ok((encoder, timing))
     }
 }
 

@@ -15,16 +15,24 @@ struct Batch {
 
 impl Order {
     fn push(&mut self, item: Batch) {
-        let mut pos = self.sorted.len();
+        // Production keeps the original conservative 6-position bound and the
+        // same predecessor test (`max >= prev.min` stops; ties and overlaps
+        // stay put) to preserve bounded prior order. 16-neighbor sorting was
+        // not the source of pixel drift; the 6-position window remains so a
+        // later batch cannot move past more predecessors than before.
+        // Relocate once with rotate_right instead of up to six adjacent swaps
+        // so a reversed stream still cannot turn preparation quadratic.
+        const WINDOW: usize = 6;
+        let end = self.sorted.len();
         self.sorted.push(item);
-        // Do not turn a reversed stream into quadratic frame preparation.
-        for _ in 0..6 {
-            if pos == 0 || self.sorted[pos].max >= self.sorted[pos - 1].min {
-                break;
-            }
-            self.sorted.swap(pos, pos - 1);
-            self.swaps += 1;
-            pos -= 1;
+        let mut dest = end;
+        let limit = end.saturating_sub(WINDOW);
+        while dest > limit && !(self.sorted[end].max >= self.sorted[dest - 1].min) {
+            dest -= 1;
+        }
+        if dest < end {
+            self.sorted[dest..=end].rotate_right(1);
+            self.swaps += end - dest;
         }
     }
 
@@ -113,4 +121,86 @@ fn opaque_depth_order_never_crosses_ties_overlaps_or_barriers() {
         order.ranges().map(|r| r.0).collect::<Vec<_>>(),
         [1, 2, 3, 0, 4, 5]
     );
+}
+
+#[cfg(test)]
+fn push_interval(order: &mut Order, i: usize, min: f32, max: f32) {
+    order.push(Batch {
+        range: (i, i + 1),
+        min,
+        max,
+    });
+}
+
+#[cfg(test)]
+fn order_ids(order: &Order) -> Vec<usize> {
+    order.ranges().map(|r| r.0).collect()
+}
+
+#[test]
+fn opaque_depth_order_stops_at_six_disjoint_batches() {
+    let mut order = Order::default();
+    for i in 0..8 {
+        let max = 0.90 - 0.10 * i as f32;
+        push_interval(&mut order, i, max - 0.04, max);
+    }
+    // Bound is exactly 6: each nearer batch may pass six predecessors, so the
+    // eighth (id 7) can reach [6, 7, ...] but never jumps the seventh (id 6).
+    assert_eq!(order_ids(&order), [6, 7, 5, 4, 3, 2, 1, 0]);
+    assert_eq!(order_ids(&order)[0], 6);
+    assert_eq!(order_ids(&order)[1], 7);
+    assert_eq!(
+        order.ranges().collect::<Vec<_>>(),
+        [
+            (6, 7),
+            (7, 8),
+            (5, 6),
+            (4, 5),
+            (3, 4),
+            (2, 3),
+            (1, 2),
+            (0, 1)
+        ]
+    );
+}
+
+#[test]
+fn opaque_depth_order_adversarial_overlaps_do_not_jump() {
+    let mut order = Order::default();
+    // C can pass B, but overlaps A and must stop there instead of jumping front.
+    push_interval(&mut order, 0, 0.20, 0.50);
+    push_interval(&mut order, 1, 0.70, 0.80);
+    push_interval(&mut order, 2, 0.40, 0.45);
+    assert_eq!(order_ids(&order), [0, 2, 1]);
+
+    // Touching intervals and identical ties keep the original instance slots.
+    let mut ties = Order::default();
+    push_interval(&mut ties, 10, 0.30, 0.40);
+    push_interval(&mut ties, 11, 0.30, 0.40);
+    push_interval(&mut ties, 12, 0.40, 0.50);
+    assert_eq!(order_ids(&ties), [10, 11, 12]);
+    assert_eq!(ties.swaps, 0);
+    assert_eq!(
+        ties.ranges().collect::<Vec<_>>(),
+        [(10, 11), (11, 12), (12, 13)]
+    );
+}
+
+#[test]
+fn opaque_depth_order_barriers_block_unknown_and_transparent() {
+    let mut order = Order::default();
+    push_interval(&mut order, 0, 0.80, 0.90);
+    push_interval(&mut order, 1, 0.20, 0.30);
+    push_interval(&mut order, 2, 0., 1.);
+    // Nearer than every batch in front of the barrier, yet must stay behind it.
+    for i in 3..10 {
+        let max = 0.18 - 0.01 * (i - 3) as f32;
+        push_interval(&mut order, i, max - 0.005, max);
+    }
+    assert_eq!(order_ids(&order), [1, 0, 2, 9, 8, 7, 6, 5, 4, 3]);
+    assert_eq!(order.ranges().nth(2), Some((2, 3)));
+    assert!(order
+        .ranges()
+        .skip(3)
+        .all(|(start, end)| start >= 3 && end == start + 1));
 }

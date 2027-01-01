@@ -924,3 +924,310 @@ fn gpu_shadow_receiver_only_static_cache_and_streamed_page() {
         "streamed mixed page keeps the flagged primitive out of shadow batches"
     );
 }
+
+fn specialized_quad_glb(alpha_mode: &str, double_sided: bool, contact: bool, unlit: bool) -> Vec<u8> {
+    let mut bin = Vec::new();
+    let positions: [[f32; 3]; 3] = [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]];
+    let normals: [[f32; 3]; 3] = [[0., 0., 1.]; 3];
+    let uvs: [[f32; 2]; 3] = [[0., 1.], [1., 1.], [0.5, 0.]];
+    let indices: [u16; 3] = [0, 1, 2];
+    let (p_off, p_len) = push_aligned(&mut bin, bytemuck::cast_slice(&positions));
+    let (n_off, n_len) = push_aligned(&mut bin, bytemuck::cast_slice(&normals));
+    let (u_off, u_len) = push_aligned(&mut bin, bytemuck::cast_slice(&uvs));
+    let (i_off, i_len) = push_aligned(&mut bin, bytemuck::cast_slice(&indices));
+    let mut mat = serde_json::json!({
+        "alphaMode": alpha_mode,
+        "doubleSided": double_sided,
+        "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0] }
+    });
+    if alpha_mode == "MASK" {
+        mat["alphaCutoff"] = serde_json::json!(0.5);
+    }
+    if contact {
+        mat["extras"] = serde_json::json!({ "contactCutout": true });
+    }
+    if unlit {
+        mat["extensions"] = serde_json::json!({ "KHR_materials_unlit": {} });
+    }
+    let mut root = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{
+            "primitives": [{
+                "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+                "indices": 3,
+                "material": 0
+            }]
+        }],
+        "materials": [mat],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": p_off, "byteLength": p_len },
+            { "buffer": 0, "byteOffset": n_off, "byteLength": n_len },
+            { "buffer": 0, "byteOffset": u_off, "byteLength": u_len },
+            { "buffer": 0, "byteOffset": i_off, "byteLength": i_len }
+        ],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-1.0, -1.0, 0.0], "max": [1.0, 1.0, 0.0] },
+            { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2" },
+            { "bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR" }
+        ]
+    });
+    if unlit {
+        root["extensionsUsed"] = serde_json::json!(["KHR_materials_unlit"]);
+    }
+    pack_glb(root, bin)
+}
+
+#[cfg(feature = "opaque-depth-prefill")]
+fn large_opaque_glb(index_count: u32, double_sided: bool, mask: bool) -> Vec<u8> {
+    let mut bin = Vec::new();
+    let positions: [[f32; 3]; 3] = [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]];
+    let normals: [[f32; 3]; 3] = [[0., 0., 1.]; 3];
+    let uvs: [[f32; 2]; 3] = [[0., 1.], [1., 1.], [0.5, 0.]];
+    let mut indices = Vec::with_capacity(index_count as usize);
+    while indices.len() < index_count as usize {
+        indices.extend_from_slice(&[0u16, 1, 2]);
+    }
+    indices.truncate(index_count as usize);
+    let (p_off, p_len) = push_aligned(&mut bin, bytemuck::cast_slice(&positions));
+    let (n_off, n_len) = push_aligned(&mut bin, bytemuck::cast_slice(&normals));
+    let (u_off, u_len) = push_aligned(&mut bin, bytemuck::cast_slice(&uvs));
+    let (i_off, i_len) = push_aligned(&mut bin, bytemuck::cast_slice(&indices));
+    let mut mat = serde_json::json!({
+        "alphaMode": if mask { "MASK" } else { "OPAQUE" },
+        "doubleSided": double_sided,
+        "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0] }
+    });
+    if mask {
+        mat["alphaCutoff"] = serde_json::json!(0.5);
+    }
+    pack_glb(
+        serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0 }],
+            "meshes": [{
+                "primitives": [{
+                    "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+                    "indices": 3,
+                    "material": 0
+                }]
+            }],
+            "materials": [mat],
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": p_off, "byteLength": p_len },
+                { "buffer": 0, "byteOffset": n_off, "byteLength": n_len },
+                { "buffer": 0, "byteOffset": u_off, "byteLength": u_len },
+                { "buffer": 0, "byteOffset": i_off, "byteLength": i_len }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-1.0, -1.0, 0.0], "max": [1.0, 1.0, 0.0] },
+                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2" },
+                { "bufferView": 3, "componentType": 5123, "count": index_count, "type": "SCALAR" }
+            ]
+        }),
+        bin,
+    )
+}
+
+#[test]
+fn lit_pipeline_selects_contact_paged_and_generic_fallback() {
+    assert_eq!(lit_pipeline(0, false, true, false, false), 8);
+    assert_eq!(lit_pipeline(1, false, true, false, false), 9);
+    assert_eq!(lit_pipeline(0, false, false, true, false), 10);
+    assert_eq!(lit_pipeline(3, false, false, true, false), 13);
+    assert_eq!(lit_pipeline(0, false, true, false, true), 14);
+    assert_eq!(lit_pipeline(2, false, false, false, true), 16);
+    assert_eq!(lit_pipeline(0, false, false, true, true), 0);
+    assert_eq!(lit_pipeline(1, true, false, true, false), 5);
+    assert_eq!(lit_pipeline(0, false, false, false, false), 0);
+}
+
+#[test]
+#[cfg(feature = "opaque-depth-prefill")]
+fn opaque_prefill_eligibility_requires_rigid_visible_large_opaque() {
+    assert_eq!(OPAQUE_PREFILL_PIPELINE, 18);
+    assert!(opaque_prefill_candidate(true, 0, 8, 6000));
+    assert!(opaque_prefill_candidate(true, 0, 9, 6000));
+    assert!(!opaque_prefill_candidate(true, 0, 8, 5999));
+    assert!(!opaque_prefill_candidate(true, 1, 8, 6000));
+    assert!(!opaque_prefill_candidate(false, 0, 8, 6000));
+    assert!(!opaque_prefill_candidate(true, 0, 0, 6000));
+    assert!(!opaque_prefill_candidate(true, 0, 10, 6000));
+    assert!(!opaque_prefill_candidate(true, 0, 14, 6000));
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_contact_and_paged_pipelines_match_generic() {
+    let mut r = renderer();
+    let mut target = ViewTarget::create(&r, 64, 48).unwrap();
+    assert_eq!(r.pipelines.len(), 18);
+    let frame: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,0.,4.]},
+        "entities": [{"id":"test","asset":"test","color":[0.8,0.5,0.2,0.7]}]
+    }))
+    .unwrap();
+    for (contact, paged, mode, double, variant) in [
+        (true, false, "OPAQUE", false, 10),
+        (true, false, "OPAQUE", true, 11),
+        (true, false, "BLEND", false, 12),
+        (true, false, "BLEND", true, 13),
+        (true, false, "MASK", true, 11),
+        (false, true, "OPAQUE", false, 14),
+        (false, true, "OPAQUE", true, 15),
+        (false, true, "BLEND", false, 16),
+        (false, true, "BLEND", true, 17),
+        (false, true, "MASK", true, 15),
+        (true, true, "OPAQUE", false, 0),
+        (false, false, "MASK", false, 0),
+        (false, false, "OPAQUE", false, 8),
+    ] {
+        let glb = specialized_quad_glb(mode, double, contact, false);
+        if paged {
+            r.install_virtual_scene("test", &glb, 256, 256, 1, &[0])
+                .unwrap();
+        } else {
+            r.install_glb("test", &glb).unwrap();
+        }
+        assert_eq!(
+            r.models["test"].mats[0].pipeline, variant,
+            "{contact} {paged} {mode} {double}"
+        );
+        let optimized = pixels(&mut r, &mut target, &frame);
+        assert_ne!(&optimized[..4], &optimized[24 * 256 + 128..24 * 256 + 132]);
+        let mat = &mut r.models.get_mut("test").unwrap().mats[0];
+        mat.pipeline = mat.mode;
+        let baseline = pixels(&mut r, &mut target, &frame);
+        let delta = baseline
+            .iter()
+            .zip(&optimized)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(delta <= 1, "{contact} {paged} {mode}: max channel delta {delta}");
+    }
+    r.install_glb("test", &specialized_quad_glb("OPAQUE", false, true, true))
+        .unwrap();
+    assert_eq!(r.models["test"].mats[0].pipeline, 4);
+}
+
+#[test]
+#[ignore = "requires GPU"]
+#[cfg(feature = "opaque-depth-prefill")]
+fn gpu_opaque_depth_prefill_pixels_and_eligibility() {
+    let mut r = renderer();
+    let mut target = ViewTarget::create(&r, 64, 48).unwrap();
+    r.install_glb("small", &build_quad_glb(false, "OPAQUE", false))
+        .unwrap();
+    r.install_glb("large", &large_opaque_glb(6000, false, false))
+        .unwrap();
+    r.install_glb("wide", &large_opaque_glb(6000, true, false))
+        .unwrap();
+    r.install_glb("mask", &large_opaque_glb(6000, false, true))
+        .unwrap();
+    assert_eq!(r.models["large"].meshes[0].n, 6000);
+    assert_eq!(r.models["large"].mats[0].pipeline, 8);
+    assert_eq!(r.models["wide"].mats[0].pipeline, 9);
+    assert_eq!(r.models["mask"].mats[0].pipeline, 0);
+    assert!(!r.opaque_depth_prefill, "opaque depth prefill stays off by default");
+    assert_eq!(r.pipelines.len(), 18);
+
+    let mut frame: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,0.,4.]},
+        "entities": [{"id":"occluder","asset":"small","color":[0.8,0.5,0.2,1.]}]
+    }))
+    .unwrap();
+    let small = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_prefill_draws, 0);
+    assert_eq!(r.last_prefill_triangles, 0);
+
+    frame.entities[0].asset = Some("large".into());
+    let disabled = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_prefill_draws, 0);
+    assert_eq!(r.last_prefill_triangles, 0);
+    assert_eq!(r.pipelines.len(), 18);
+
+    r.set_opaque_depth_prefill(true);
+    assert!(r.opaque_depth_prefill);
+    assert_eq!(r.pipelines.len(), 20);
+    let prefills = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_prefill_draws, 1);
+    assert_eq!(r.last_prefill_triangles, 2000);
+    assert_eq!(r.stats()["opaqueDepthPrefillDraws"], 1);
+    assert!(prefills == disabled, "opt-in prefill must keep exact opaque pixels");
+    let mat = &mut r.models.get_mut("large").unwrap().mats[0];
+    mat.pipeline = mat.mode;
+    let generic = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_prefill_draws, 0, "generic fallback skips opaque prefill");
+    assert!(prefills == generic, "prefill must keep exact opaque pixels");
+
+    r.models.get_mut("large").unwrap().mats[0].pipeline = 8;
+    frame.entities[0].asset = Some("wide".into());
+    let wide = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_prefill_draws, 1);
+    r.models.get_mut("wide").unwrap().mats[0].pipeline = 1;
+    assert!(wide == pixels(&mut r, &mut target, &frame));
+
+    frame.entities[0].asset = Some("mask".into());
+    let _ = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_prefill_draws, 0);
+
+    for i in 0..9 {
+        r.install_glb(&format!("big{i}"), &large_opaque_glb(6000 + i * 3, false, false))
+            .unwrap();
+    }
+    frame.entities = (0..9)
+        .map(|i| {
+            serde_json::json!({
+                "id": format!("big{i}"),
+                "asset": format!("big{i}"),
+                "position": [0., 0., -(i as f32) * 0.01]
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|v| serde_json::from_value(v).unwrap())
+        .collect();
+    let _ = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_prefill_draws, 8, "prefill stays bounded to eight draws");
+    assert!(r.last_prefill_triangles >= 2000 * 8);
+
+    frame.entities = serde_json::from_value(serde_json::json!([
+        {"id":"occluder","asset":"large","color":[0.8,0.5,0.2,1.]}
+    ]))
+    .unwrap();
+    r.models.get_mut("large").unwrap().mats[0].pipeline = 8;
+    r.set_opaque_depth_prefill(false);
+    assert!(!r.opaque_depth_prefill);
+    let off = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_prefill_draws, 0, "disable skips the prefill scan");
+    assert_eq!(r.last_prefill_triangles, 0);
+    assert!(off == prefills, "disable must keep exact opaque pixels");
+
+    r.set_opaque_depth_prefill(true);
+    assert_eq!(r.pipelines.len(), 20);
+    let effective = r.set_scene_samples(4);
+    assert_eq!(r.pipelines.len(), 20);
+    let mut switched_target = ViewTarget::create(&r, 64, 48).unwrap();
+    let switched = pixels(&mut r, &mut switched_target, &frame);
+    assert_eq!(r.samples, effective);
+    assert_eq!(r.last_prefill_draws, 1);
+    r.models.get_mut("large").unwrap().mats[0].pipeline = 0;
+    assert!(switched == pixels(&mut r, &mut switched_target, &frame));
+    r.models.get_mut("large").unwrap().mats[0].pipeline = 8;
+    assert_eq!(r.set_scene_samples(1), 1);
+    assert_eq!(r.pipelines.len(), 20);
+    let mut restored_target = ViewTarget::create(&r, 64, 48).unwrap();
+    let restored = pixels(&mut r, &mut restored_target, &frame);
+    assert_eq!(r.last_prefill_draws, 1);
+    assert!(restored == prefills);
+    let _ = small;
+}

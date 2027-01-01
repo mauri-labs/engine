@@ -176,65 +176,88 @@ impl crate::Renderer {
         if let Some(timer) = &mut self.timer {
             timer.start_display();
         }
-        let drawn = self.draw(&source, frame, time);
+        let drawn = self.encode_draw(&source, frame, time, None);
+        if drawn.is_ok() {
+            self.points.finish();
+        }
         let timing = self
             .timer
             .as_mut()
             .and_then(super::gpu_time::Timer::end_scene);
-        let mut encoder = self
-            .device
-            .create_command_encoder(&CommandEncoderDescriptor {
-                label: Some("Presentation"),
-            });
-        let result = drawn.and_then(|_| {
-            let mut pass = encoder
-                .begin_render_pass(&RenderPassDescriptor {
-                    label: Some("Presentation + HUD"),
-                    color_attachments: &[Some(RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: if blit {
-                                LoadOp::Clear(Color::TRANSPARENT)
-                            } else {
-                                LoadOp::Load
-                            },
-                            store: StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: timing.map(|_| self.timer.as_ref().unwrap().writes(4)),
-                    occlusion_query_set: None,
-                    // egui ties its own borrow to the pass. Keep the encoder inaccessible
-                    // until the callback returns and the pass is dropped here.
-                })
-                .forget_lifetime();
-            if let Some(target) = &self.presentation.scene {
-                pass.set_pipeline(if aa {
-                    self.presentation.edge_pipeline.as_ref().unwrap()
-                } else {
-                    self.presentation.pipeline.as_ref().unwrap()
-                });
-                pass.set_bind_group(0, &target.binding, &[]);
-                pass.draw(0..3, 0..1);
+        match drawn {
+            Err(err) => {
+                if let Some(i) = timing {
+                    self.timer.as_mut().unwrap().cancel(i);
+                }
+                Err(err)
             }
-            overlay(&mut pass)
-        });
-        if let Some(i) = timing {
-            let timer = self.timer.as_mut().unwrap();
-            if result.is_err() {
-                timer.cancel(i);
-            } else {
-                timer.encode(i, &mut encoder, 6);
+            Ok((scene_encoder, _)) => {
+                // Scene uploads and static-shadow cache state commit during encode.
+                // Finish that work separately so an overlay error can still submit
+                // the scene, matching previous standalone draw behavior.
+                let scene_commands = scene_encoder.finish();
+                let mut encoder = self
+                    .device
+                    .create_command_encoder(&CommandEncoderDescriptor {
+                        label: Some("Presentation"),
+                    });
+                let result = {
+                    let mut pass = encoder
+                        .begin_render_pass(&RenderPassDescriptor {
+                            label: Some("Presentation + HUD"),
+                            color_attachments: &[Some(RenderPassColorAttachment {
+                                view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: Operations {
+                                    load: if blit {
+                                        LoadOp::Clear(Color::TRANSPARENT)
+                                    } else {
+                                        LoadOp::Load
+                                    },
+                                    store: StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: timing
+                                .map(|_| self.timer.as_ref().unwrap().writes(4)),
+                            occlusion_query_set: None,
+                            // egui ties its own borrow to the pass. Keep the encoder inaccessible
+                            // until the callback returns and the pass is dropped here.
+                        })
+                        .forget_lifetime();
+                    if let Some(target) = &self.presentation.scene {
+                        pass.set_pipeline(if aa {
+                            self.presentation.edge_pipeline.as_ref().unwrap()
+                        } else {
+                            self.presentation.pipeline.as_ref().unwrap()
+                        });
+                        pass.set_bind_group(0, &target.binding, &[]);
+                        pass.draw(0..3, 0..1);
+                    }
+                    overlay(&mut pass)
+                };
+                if let Some(i) = timing {
+                    let timer = self.timer.as_mut().unwrap();
+                    if result.is_err() {
+                        timer.cancel(i);
+                    } else {
+                        // Scene timestamps were written in the previous command
+                        // buffer; resolve them here after presentation writes.
+                        timer.encode(i, &mut encoder, 6);
+                    }
+                }
+                if let Err(err) = result {
+                    self.queue.submit(Some(scene_commands));
+                    return Err(err);
+                }
+                self.queue.submit([scene_commands, encoder.finish()]);
+                if let Some(i) = timing {
+                    self.timer.as_ref().unwrap().submitted(i);
+                }
+                Ok(())
             }
         }
-        result?;
-        self.queue.submit(Some(encoder.finish()));
-        if let Some(i) = timing {
-            self.timer.as_ref().unwrap().submitted(i);
-        }
-        Ok(())
     }
 }
 
@@ -339,6 +362,174 @@ impl SceneTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn try_renderer() -> Option<crate::Renderer> {
+        pollster::block_on(crate::Renderer::new(
+            &Instance::new(&InstanceDescriptor {
+                backends: Backends::PRIMARY,
+                ..Default::default()
+            }),
+            None,
+            64,
+            48,
+        ))
+        .ok()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn display_texture(r: &crate::Renderer, width: u32, height: u32) -> Texture {
+        r.device.create_texture(&TextureDescriptor {
+            label: Some("composited display"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: r.format(),
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shadow_frame() -> crate::Frame {
+        serde_json::from_value(serde_json::json!({
+            "camera": {"eye":[0.,1.4,4.2]},
+            "lighting": {"shadows":true, "shadow_bounds":[[-8.,-2.,-8.],[8.,6.,8.]]},
+            "entities": [
+                {"id":"floor","shape":"box","position":[0.,-0.6,0.],"scale":[6.,0.15,6.]},
+                {"id":"body","shape":"sphere","position":[0.,0.2,0.]}
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prepare_shadowed(r: &mut crate::Renderer) {
+        r.set_static_shadow_entities(["floor".into(), "body".into()]);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn composited_success_draws_scene_and_keeps_static_shadow_cache() {
+        let Some(mut r) = try_renderer() else {
+            return;
+        };
+        prepare_shadowed(&mut r);
+        let frame = shadow_frame();
+        let display = display_texture(&r, 80, 60);
+        let view = display.create_view(&TextureViewDescriptor::default());
+        r.draw_composited(&view, [80, 60], &frame, 0., |_| Ok(()))
+            .unwrap();
+        assert!(!r.static_shadow.hit);
+        r.draw_composited(&view, [80, 60], &frame, 0., |_| Ok(()))
+            .unwrap();
+        assert!(r.static_shadow.hit);
+        let pixels = readback(&r.device, &r.queue, &display, 80, 60);
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
+            "composited success should submit the scene"
+        );
+        let scene = display_texture(&r, 64, 48);
+        let scene_view = scene.create_view(&TextureViewDescriptor::default());
+        r.draw(&scene_view, &frame, 0.).unwrap();
+        let standalone = readback(&r.device, &r.queue, &scene, 64, 48);
+        assert!(
+            standalone
+                .chunks_exact(4)
+                .any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
+            "standalone draw should still submit after queue writes"
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn composited_overlay_error_submits_scene_and_retry_matches() {
+        let Some(mut failed) = try_renderer() else {
+            return;
+        };
+        let Some(mut clean) = try_renderer() else {
+            return;
+        };
+        prepare_shadowed(&mut failed);
+        prepare_shadowed(&mut clean);
+        let frame = shadow_frame();
+        let failed_display = display_texture(&failed, 64, 48);
+        let clean_display = display_texture(&clean, 64, 48);
+        let failed_view = failed_display.create_view(&TextureViewDescriptor::default());
+        let clean_view = clean_display.create_view(&TextureViewDescriptor::default());
+        let err = failed
+            .draw_composited(&failed_view, [64, 48], &frame, 0., |_| {
+                Err("overlay failed".into())
+            })
+            .unwrap_err();
+        assert_eq!(err, "overlay failed");
+        let after_error = readback(&failed.device, &failed.queue, &failed_display, 64, 48);
+        assert!(
+            after_error
+                .chunks_exact(4)
+                .any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
+            "overlay error must still submit the encoded scene"
+        );
+        failed
+            .draw_composited(&failed_view, [64, 48], &frame, 0., |_| Ok(()))
+            .unwrap();
+        assert!(failed.static_shadow.hit);
+        clean
+            .draw_composited(&clean_view, [64, 48], &frame, 0., |_| Ok(()))
+            .unwrap();
+        clean
+            .draw_composited(&clean_view, [64, 48], &frame, 0., |_| Ok(()))
+            .unwrap();
+        assert!(clean.static_shadow.hit);
+        let retry = readback(&failed.device, &failed.queue, &failed_display, 64, 48);
+        let baseline = readback(&clean.device, &clean.queue, &clean_display, 64, 48);
+        assert_eq!(
+            retry, baseline,
+            "overlay retry should reuse the submitted shadow cache"
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn composited_timestamps_resolve_across_command_buffers() {
+        let Ok(mut r) = pollster::block_on(crate::Renderer::profiled(
+            &Instance::default(),
+            None,
+            64,
+            48,
+            1,
+            true,
+        )) else {
+            return;
+        };
+        if !r.gpu_timing_enabled() {
+            return;
+        }
+        let frame: crate::Frame =
+            serde_json::from_str(r#"{"entities":[{"shape":"box"}]}"#).unwrap();
+        let display = display_texture(&r, 80, 60);
+        let view = display.create_view(&TextureViewDescriptor::default());
+        r.tag_gpu_frame(1, 0., Some("main".into()));
+        r.draw_composited(&view, [80, 60], &frame, 0., |_| Ok(()))
+            .unwrap();
+        let report = r.finish_gpu_report().unwrap().unwrap();
+        assert_eq!(report["pending"], 0, "{report}");
+        assert_eq!(report["invalid"], 0, "{report}");
+        let samples = report["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), 1, "{report}");
+        assert!(samples[0]["presentationMs"].is_number(), "{report}");
+        assert!(
+            samples[0]["ms"].as_f64().unwrap() + 1e-9 >= samples[0]["sceneMs"].as_f64().unwrap(),
+            "{report}"
+        );
+    }
 
     #[test]
     fn presentation_shader_keeps_passthrough_and_runtime_texel() {

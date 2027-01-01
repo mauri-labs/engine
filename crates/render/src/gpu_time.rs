@@ -222,8 +222,8 @@ impl Timer {
             self.encode(i, encoder, 4);
         }
     }
-    // Keep the same query set alive across scene and presentation submissions.
-    // No other draw is issued between them. Map once, after the last pass.
+    // Keep the same query set alive across scene and presentation passes.
+    // They share one submission. Map once, after the last pass.
     pub fn start_display(&mut self) {
         self.composing = true;
         if let Some((frame, tick)) = self.player.take() {

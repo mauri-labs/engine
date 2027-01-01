@@ -248,7 +248,8 @@ fn shade_lit(i:Out,base:vec4<f32>,orm:vec4<f32>,surf:SurfaceNormal)->vec3<f32>{
         let a2=rough*rough*rough*rough;let d=nh*nh*(a2-1.)+1.;
         let dist=a2/(3.14159265*d*d+0.000001);
         let vis=0.5/max(0.0001,nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
-        let f0=mix(vec3<f32>(0.04),base.rgb,metal);let fres=f0+(1.-f0)*pow(1.-vh,5.);
+        let schlick=pow(1.-vh,5.);
+        let f0=mix(vec3<f32>(0.04),base.rgb,metal);let fres=f0+(1.-f0)*schlick;
         let diffuse=base.rgb*(1.-metal)*(1.-fres)/3.14159265;
         let recv=u32(round(i.atlas.w));
         var shade=1.;
@@ -274,6 +275,9 @@ fn shade_lit(i:Out,base:vec4<f32>,orm:vec4<f32>,surf:SurfaceNormal)->vec3<f32>{
         var sun=1.;
         let coat=clamp(mat.clearcoat.x,0.,1.);
         let coat_rough=clamp(mat.clearcoat.y,0.08,1.);
+        let coat_f0=vec3<f32>(0.04);
+        var coat_nv=0.001;
+        if(coat>0.){coat_nv=max(dot(geo,v),0.001);}
         let count=scene.environment.ground_count.w;
         if(count>=0.){
             var incoming=IncidentLight(scene.environment.sky_exposure.xyz,scene.environment.ground_count.xyz,scene.environment.sun.x);
@@ -295,23 +299,22 @@ fn shade_lit(i:Out,base:vec4<f32>,orm:vec4<f32>,surf:SurfaceNormal)->vec3<f32>{
             sun=incoming.sun;
             let reflected=reflect(-v,n);
             let environment_fresnel=f0+(max(vec3<f32>(1.-rough),f0)-f0)*pow(1.-nv,5.);
+            let env_avg=(incoming.sky+incoming.ground)*0.5;
             // Probe weights depend only on position and serve both layers.
             var weights=vec2<f32>(0.);
             if(!(rough>scene.eye.w) || (coat>0. && !(coat_rough>scene.eye.w))){
                 weights=probe_weights(i.world);
             }
-            let reflected_light=local_reflection(i.world,reflected,rough,mix(hemisphere(incoming,reflected),(incoming.sky+incoming.ground)*0.5,rough*rough),weights);
+            let reflected_light=local_reflection(i.world,reflected,rough,mix(hemisphere(incoming,reflected),env_avg,rough*rough),weights);
             indirect=base.rgb*(1.-metal)*(1.-environment_fresnel)*mapped_diffuse(i.atlas,i.world,n,diffuse_env)
                 +environment_fresnel*reflected_light*(1.-0.5*rough);
             if(coat>0.){
-                let coat_nv=max(dot(geo,v),0.001);
-                let coat_f0=vec3<f32>(0.04);
                 let coat_env_fresnel=coat_f0+(max(vec3<f32>(1.-coat_rough),coat_f0)-coat_f0)*pow(1.-coat_nv,5.);
                 let coat_reflected=reflect(-v,geo);
                 // Identical ray and roughness give identical fallback and cube reads.
                 var coat_light=reflected_light;
                 if(coat_rough!=rough || any(coat_reflected!=reflected)){
-                    coat_light=local_reflection(i.world,coat_reflected,coat_rough,mix(hemisphere(incoming,coat_reflected),(incoming.sky+incoming.ground)*0.5,coat_rough*coat_rough),weights);
+                    coat_light=local_reflection(i.world,coat_reflected,coat_rough,mix(hemisphere(incoming,coat_reflected),env_avg,coat_rough*coat_rough),weights);
                 }
                 indirect=indirect*(1.-coat*coat_env_fresnel)+coat_env_fresnel*coat_light*(1.-0.5*coat_rough)*coat;
             }
@@ -321,14 +324,13 @@ fn shade_lit(i:Out,base:vec4<f32>,orm:vec4<f32>,surf:SurfaceNormal)->vec3<f32>{
         var coat_direct=vec3<f32>(0.);
         var coat_atten=vec3<f32>(1.);
         if(coat>0.){
-            let coat_nv=max(dot(geo,v),0.001);
             let coat_nl=max(dot(geo,l),0.);
             let coat_nh=max(dot(geo,h),0.);
             let coat_a2=coat_rough*coat_rough*coat_rough*coat_rough;
             let coat_d=coat_nh*coat_nh*(coat_a2-1.)+1.;
             let coat_dist=coat_a2/(3.14159265*coat_d*coat_d+0.000001);
             let coat_vis=0.5/max(0.0001,coat_nl*sqrt(coat_nv*coat_nv*(1.-coat_a2)+coat_a2)+coat_nv*sqrt(coat_nl*coat_nl*(1.-coat_a2)+coat_a2));
-            let coat_fres=vec3<f32>(0.04)+(1.-vec3<f32>(0.04))*pow(1.-vh,5.);
+            let coat_fres=coat_f0+(1.-coat_f0)*schlick;
             coat_direct=coat_dist*coat_vis*coat_fres*coat*coat_nl;
             coat_atten=1.-coat*coat_fres;
         }
@@ -392,4 +394,32 @@ fn finish_color(color:vec3<f32>,alpha:f32,lit:bool)->vec4<f32>{
     let surf=surface_normal(i,front);
     if(base.a<mat.params.w){discard;}
     return finish_color(shade_lit(i,base,orm,surf),base.a,true);
+}
+// Non-paged lit contact-cutout materials. Direct base sample; keep cutout, alpha and normals.
+@fragment fn fs_contact_lit(i:Out,@builtin(front_facing) front:bool)->@location(0) vec4<f32>{
+    if(contact_cutout_discards(i.world)){discard;}
+    let base_uv=tex_uv(i,mat.flags.y);
+    let mr_uv=tex_uv(i,mat.flags.z);
+    let base=textureSample(tex,samp,base_uv)*i.color*mat.color;
+    let orm=textureSample(mr,mr_sampler,mr_uv);
+    let surf=surface_normal(i,front);
+    if(base.a<mat.params.w){discard;}
+    return finish_color(shade_lit(i,base,orm,surf),base.a,true);
+}
+// Paged lit materials without contact cutouts. Virtual sample; skip contact tests.
+@fragment fn fs_paged_lit(i:Out,@builtin(front_facing) front:bool)->@location(0) vec4<f32>{
+    let base_uv=tex_uv(i,mat.flags.y);
+    let mr_uv=tex_uv(i,mat.flags.z);
+    let base=sample_base(base_uv)*i.color*mat.color;
+    let orm=textureSample(mr,mr_sampler,mr_uv);
+    let surf=surface_normal(i,front);
+    if(base.a<mat.params.w){discard;}
+    return finish_color(shade_lit(i,base,orm,surf),base.a,true);
+}
+// Same-pass opaque depth prefill. Keep the fs_opaque base sample and discard, including negative cutoff.
+@fragment fn fs_opaque_depth(i:Out)->@location(0) vec4<f32>{
+    let base_uv=tex_uv(i,mat.flags.y);
+    let base=textureSample(tex,samp,base_uv)*i.color*mat.color;
+    if(base.a<mat.params.w){discard;}
+    return vec4<f32>(0.);
 }
