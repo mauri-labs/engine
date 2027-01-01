@@ -467,3 +467,460 @@ fn gpu_shadow_caster_proxy_preserves_static_cache_grouping_and_car_budget() {
     assert_ne!(original, first);
     assert_eq!(r.last_triangles, (12 + 12 + sphere_tris) * 2);
 }
+
+#[test]
+fn shadow_caster_disabled_validates_without_geometry() {
+    assert!(ShadowCasterProxy::Disabled.validate().is_ok());
+    assert_eq!(
+        ShadowCasterProxy::Disabled.cache_key(),
+        ShadowProxyKey::Disabled
+    );
+}
+
+fn display_target(r: &Renderer, width: u32, height: u32) -> TextureView {
+    r.device
+        .create_texture(&TextureDescriptor {
+            label: Some("Composited display"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: r.format(),
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_runtime_scene_samples_switch_repeatedly() {
+    let mut r = renderer();
+    assert_eq!(r.samples, 1);
+    assert_eq!(r.set_scene_samples(1), 1);
+    assert_eq!(r.set_scene_samples(2), 1);
+    r.install_glb("quad", &build_quad_glb(false, "OPAQUE", false))
+        .unwrap();
+    r.install_glb("mirror", &build_quad_glb(true, "OPAQUE", false))
+        .unwrap();
+    let frame: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,0.,4.]},
+        "entities": [{"id":"test","asset":"quad","color":[0.8,0.5,0.2,0.7]}]
+    }))
+    .unwrap();
+    let empty: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,0.,4.]},
+        "entities": []
+    }))
+    .unwrap();
+    let mut seen = [None, None];
+    for requested in [1, 4, 1, 4, 1, 4] {
+        let effective = r.set_scene_samples(requested);
+        assert!(effective == 1 || effective == 4);
+        if requested == 1 {
+            assert_eq!(effective, 1);
+        }
+        assert_eq!(r.set_scene_samples(requested), effective);
+        assert_eq!(r.samples, effective);
+        assert_eq!(r.stats()["samples"], effective);
+        let mut target = ViewTarget::create(&r, 64, 48).unwrap();
+        assert_eq!(target.samples(), effective);
+        let px = pixels(&mut r, &mut target, &frame);
+        assert_ne!(&px[..4], &px[24 * 256 + 128..24 * 256 + 132]);
+        let slot = usize::from(effective == 4);
+        if let Some(prev) = seen[slot].as_ref() {
+            assert_eq!(prev, &px);
+        } else {
+            seen[slot] = Some(px);
+        }
+        r.render_to_asset("mirror", 32, 24, &empty, 0.).unwrap();
+        assert_eq!(r.view_targets["mirror"].target.samples(), effective);
+        let display = display_target(&r, 80, 60);
+        r.draw_composited(&display, [80, 60], &frame, 0., |_| Ok(()))
+            .unwrap();
+        r.set_edge_smoothing(true);
+        r.draw_composited(&display, [80, 60], &frame, 0., |_| Ok(()))
+            .unwrap();
+        r.set_edge_smoothing(false);
+    }
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_shadow_caster_disabled_skips_casting_only() {
+    let mut r = renderer();
+    let mut target = ViewTarget::create(&r, 64, 48).unwrap();
+    let frame: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,1.4,4.2]},
+        "lighting": {"shadows":true, "shadow_bounds":[[-8.,-2.,-8.],[8.,6.,8.]]},
+        "entities": [
+            {"id":"floor","shape":"box","position":[0.,-0.6,0.],"scale":[6.,0.15,6.]},
+            {"id":"body","shape":"sphere","position":[0.,0.2,0.]}
+        ]
+    }))
+    .unwrap();
+    let detailed = pixels(&mut r, &mut target, &frame);
+    let sphere_tris = triangle_count(&shape::sphere()) as u64;
+    assert_eq!(r.last_instances, 2);
+    assert_eq!(r.last_triangles, (12 + sphere_tris) * 2);
+    r.set_static_shadow_entities(["floor".into(), "body".into()]);
+    let _ = pixels(&mut r, &mut target, &frame);
+    assert!(!r.static_shadow.hit);
+    let cached = pixels(&mut r, &mut target, &frame);
+    assert!(r.static_shadow.hit);
+    r.set_shadow_caster_proxy("body", Some(ShadowCasterProxy::Disabled))
+        .unwrap();
+    assert!(r.shadow_proxy_models.is_empty());
+    let hidden = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_instances, 2, "forward still draws the original mesh");
+    assert_eq!(
+        r.last_triangles,
+        12 + sphere_tris + 12,
+        "disabled caster stays out of the shadow tile"
+    );
+    assert_ne!(detailed, hidden, "removing the body shadow must change the floor");
+    assert_ne!(cached, hidden);
+    assert!(!r.static_shadow.hit, "static cache must drop the disabled caster");
+    r.set_shadow_caster_proxy("body", None).unwrap();
+    r.set_shadow_caster_proxy("floor", Some(ShadowCasterProxy::Disabled))
+        .unwrap();
+    assert!(r.shadow_proxy_models.is_empty());
+    let receiver = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_instances, 2, "disabled receiver still draws in colour");
+    assert_eq!(
+        r.last_triangles,
+        12 + sphere_tris + sphere_tris,
+        "disabled floor still receives the body shadow"
+    );
+    assert_ne!(receiver, hidden, "floor must keep receiving after casting is disabled");
+    r.set_shadow_caster_proxy("floor", None).unwrap();
+    r.set_static_shadow_entities([]);
+    let restored = pixels(&mut r, &mut target, &frame);
+    assert_eq!(restored, detailed);
+    assert_eq!(r.last_triangles, (12 + sphere_tris) * 2);
+}
+
+fn push_aligned(bin: &mut Vec<u8>, bytes: &[u8]) -> (usize, usize) {
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let offset = bin.len();
+    bin.extend_from_slice(bytes);
+    (offset, bytes.len())
+}
+
+fn pack_glb(root: serde_json::Value, mut bin: Vec<u8>) -> Vec<u8> {
+    let mut json_bytes = serde_json::to_vec(&root).unwrap();
+    while json_bytes.len() % 4 != 0 {
+        json_bytes.push(b' ');
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total_len);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+fn flag_material(receiver_only: bool) -> serde_json::Value {
+    let mut mat = serde_json::json!({
+        "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0] }
+    });
+    if receiver_only {
+        mat["extras"] = serde_json::json!({ "shadowReceiverOnly": true });
+    }
+    mat
+}
+
+/// Two adjacent triangles sharing one mesh. `flags` selects shadowReceiverOnly per primitive.
+fn mixed_mesh_glb(flags: [bool; 2]) -> Vec<u8> {
+    let mut bin = Vec::new();
+    let left: [[f32; 3]; 3] = [[-1., 0., 0.], [0., 0., 0.], [-0.5, 1., 0.]];
+    let right: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0.5, 1., 0.]];
+    let normals: [[f32; 3]; 3] = [[0., 0., 1.]; 3];
+    let (l_off, l_len) = push_aligned(&mut bin, bytemuck::cast_slice(&left));
+    let (r_off, r_len) = push_aligned(&mut bin, bytemuck::cast_slice(&right));
+    let (n_off, n_len) = push_aligned(&mut bin, bytemuck::cast_slice(&normals));
+    pack_glb(
+        serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0 }],
+            "meshes": [{
+                "primitives": [
+                    { "attributes": { "POSITION": 0, "NORMAL": 2 }, "material": 0 },
+                    { "attributes": { "POSITION": 1, "NORMAL": 2 }, "material": 1 }
+                ]
+            }],
+            "materials": [flag_material(flags[0]), flag_material(flags[1])],
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": l_off, "byteLength": l_len },
+                { "buffer": 0, "byteOffset": r_off, "byteLength": r_len },
+                { "buffer": 0, "byteOffset": n_off, "byteLength": n_len }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-1.0, 0.0, 0.0], "max": [0.0, 1.0, 0.0] },
+                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0] },
+                { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3" }
+            ]
+        }),
+        bin,
+    )
+}
+
+fn triangle_glb(receiver_only: bool, floor: bool) -> Vec<u8> {
+    let mut bin = Vec::new();
+    let (positions, normals, min, max): ([[f32; 3]; 3], [[f32; 3]; 3], [f32; 3], [f32; 3]) = if floor {
+        (
+            [[-3., 0., -3.], [0., 0., 3.], [3., 0., -3.]],
+            [[0., 1., 0.]; 3],
+            [-3., 0., -3.],
+            [3., 0., 3.],
+        )
+    } else {
+        (
+            [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]],
+            [[0., 0., 1.]; 3],
+            [-1., -1., 0.],
+            [1., 1., 0.],
+        )
+    };
+    let (p_off, p_len) = push_aligned(&mut bin, bytemuck::cast_slice(&positions));
+    let (n_off, n_len) = push_aligned(&mut bin, bytemuck::cast_slice(&normals));
+    pack_glb(
+        serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0 }],
+            "meshes": [{
+                "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1 }, "material": 0 }]
+            }],
+            "materials": [flag_material(receiver_only)],
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": p_off, "byteLength": p_len },
+                { "buffer": 0, "byteOffset": n_off, "byteLength": n_len }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": min, "max": max },
+                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" }
+            ]
+        }),
+        bin,
+    )
+}
+
+fn pack_page_triangles(prims: &[([([f32; 3], [f32; 3]); 3], [u32; 3])]) -> Vec<u8> {
+    fn push_u32(out: &mut Vec<u8>, v: u32) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    fn push_f32(out: &mut Vec<u8>, v: f32) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut out = Vec::new();
+    push_u32(&mut out, 0x3147_504d);
+    push_u32(&mut out, prims.len() as u32);
+    for (vertices, indices) in prims {
+        push_u32(&mut out, vertices.len() as u32);
+        push_u32(&mut out, indices.len() as u32);
+        for (position, normal) in vertices {
+            for x in [
+                position[0], position[1], position[2],
+                normal[0], normal[1], normal[2],
+                0., 0., 1., 1., 1., 1., -1., -1.,
+            ] {
+                push_f32(&mut out, x);
+            }
+        }
+        for i in indices {
+            push_u32(&mut out, *i);
+        }
+    }
+    out
+}
+
+fn depth_is_single(mesh: &Mesh) -> bool {
+    matches!(mesh.depth, Depth::Single)
+}
+
+fn depth_is_batch(mesh: &Mesh) -> bool {
+    matches!(mesh.depth, Depth::Batch(_))
+}
+
+fn depth_is_member(mesh: &Mesh) -> bool {
+    matches!(mesh.depth, Depth::Member)
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_shadow_receiver_only_draws_receives_and_skips_casting() {
+    let mut r = renderer();
+    let mut target = ViewTarget::create(&r, 64, 48).unwrap();
+    r.install_glb("floor", &triangle_glb(false, true)).unwrap();
+    r.install_glb("floor-recv", &triangle_glb(true, true)).unwrap();
+    r.install_glb("plain", &triangle_glb(false, false)).unwrap();
+    r.install_glb("receiver", &triangle_glb(true, false)).unwrap();
+    assert!(r.models["receiver"].mats[0].shadow_receiver_only);
+    assert!(!r.models["plain"].mats[0].shadow_receiver_only);
+    assert_eq!(
+        r.models["receiver"].mats[0].pipeline,
+        r.models["plain"].mats[0].pipeline,
+        "receiver-only keeps the same forward pipeline"
+    );
+    assert!(r.models["receiver"].mats[0].opaque_depth);
+
+    let mut frame: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,1.6,4.2]},
+        "lighting": {"shadows":true, "shadow_bounds":[[-8.,-2.,-8.],[8.,6.,8.]]},
+        "entities": [
+            {"id":"floor","asset":"floor","position":[0.,-0.6,0.]},
+            {"id":"body","asset":"plain","position":[0.,0.3,0.]}
+        ]
+    }))
+    .unwrap();
+    let detailed = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_instances, 2);
+    assert_eq!(r.last_triangles, 4, "plain floor and body each draw in colour and shadow");
+
+    frame.entities[1].asset = Some("receiver".into());
+    let skipped = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_instances, 2, "receiver-only still draws in colour");
+    assert_eq!(r.last_triangles, 3, "receiver-only body stays out of the shadow tile");
+    assert_ne!(detailed, skipped, "removing the body shadow must change the floor");
+
+    frame.entities[0].asset = Some("floor-recv".into());
+    frame.entities[1].asset = Some("plain".into());
+    let receiving = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_instances, 2);
+    assert_eq!(
+        r.last_triangles, 3,
+        "receiver-only floor still draws and receives the body shadow"
+    );
+    assert_ne!(receiving, skipped);
+    frame.lighting.shadows = false;
+    let unshadowed = pixels(&mut r, &mut target, &frame);
+    assert_ne!(receiving, unshadowed, "receiver-only floor must keep receiving shadows");
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_shadow_receiver_only_mixed_mesh_skips_batch_and_flagged_casters() {
+    let mut r = renderer();
+    let mut target = ViewTarget::create(&r, 64, 48).unwrap();
+    r.install_glb("plain", &mixed_mesh_glb([false, false])).unwrap();
+    r.install_glb("mixed", &mixed_mesh_glb([false, true])).unwrap();
+    assert!(depth_is_batch(&r.models["plain"].meshes[0]));
+    assert!(depth_is_member(&r.models["plain"].meshes[1]));
+    assert!(depth_is_single(&r.models["mixed"].meshes[0]));
+    assert!(depth_is_single(&r.models["mixed"].meshes[1]));
+    assert_eq!(r.models["mixed"].mats[0].pipeline, r.models["plain"].mats[0].pipeline);
+    assert_eq!(r.models["mixed"].mats[1].pipeline, r.models["plain"].mats[1].pipeline);
+
+    let mut frame: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,0.6,3.2]},
+        "lighting": {"shadows":true},
+        "entities": [{"id":"panel","asset":"plain"}]
+    }))
+    .unwrap();
+    let _ = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_instances, 2);
+    assert_eq!(r.last_triangles, 4, "two forward and two batched shadow triangles");
+    assert_eq!(r.last_draws, 3);
+
+    frame.entities[0].asset = Some("mixed".into());
+    let _ = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_instances, 2, "both mixed primitives still draw in colour");
+    assert_eq!(
+        r.last_triangles, 3,
+        "flagged primitive stays out of the unbatched shadow submission"
+    );
+    assert_eq!(r.last_draws, 3);
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_shadow_receiver_only_static_cache_and_streamed_page() {
+    let mut r = renderer();
+    let mut target = ViewTarget::create(&r, 64, 48).unwrap();
+    r.install_glb("floor", &triangle_glb(false, true)).unwrap();
+    r.install_glb("wall", &mixed_mesh_glb([false, true])).unwrap();
+    r.install_glb("body", &triangle_glb(false, false)).unwrap();
+    let mut frame: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,1.4,4.2]},
+        "lighting": {"shadows":true, "shadow_bounds":[[-10.,-10.,-10.],[10.,10.,10.]]},
+        "entities": [
+            {"id":"floor","asset":"floor","position":[0.,-0.6,0.]},
+            {"id":"wall","asset":"wall","position":[-0.8,0.4,0.]},
+            {"id":"body","asset":"body","position":[0.8,0.3,0.]}
+        ]
+    }))
+    .unwrap();
+    r.set_static_shadow_entities(["floor".into(), "wall".into()]);
+    let first = pixels(&mut r, &mut target, &frame);
+    assert!(!r.static_shadow.hit);
+    frame.entities[2].position[0] = 1.1;
+    frame.camera.eye[0] = 0.3;
+    let cached = pixels(&mut r, &mut target, &frame);
+    assert!(r.static_shadow.hit, "static floor and mixed wall still reuse far depth");
+    assert_eq!(
+        r.last_triangles,
+        1 + 2 + 1 + 1,
+        "cached statics skip far redraw; mixed wall only cast its unflagged primitive"
+    );
+    r.set_static_shadow_entities([]);
+    let direct = pixels(&mut r, &mut target, &frame);
+    assert_eq!(cached, direct);
+    assert_ne!(first, cached);
+
+    r.install_virtual_scene("paged", &mixed_mesh_glb([false, true]), 256, 256, 1, &[])
+        .unwrap();
+    let page = pack_page_triangles(&[
+        (
+            [
+                ([-1., 0., 0.], [0., 0., 1.]),
+                ([0., 0., 0.], [0., 0., 1.]),
+                ([-0.5, 1., 0.], [0., 0., 1.]),
+            ],
+            [0, 1, 2],
+        ),
+        (
+            [
+                ([0., 0., 0.], [0., 0., 1.]),
+                ([1., 0., 0.], [0., 0., 1.]),
+                ([0.5, 1., 0.], [0., 0., 1.]),
+            ],
+            [0, 1, 2],
+        ),
+    ]);
+    r.install_geometry_page("paged", 0, 2, &page).unwrap();
+    assert!(depth_is_single(&r.models["paged"].meshes[0]));
+    assert!(depth_is_single(&r.models["paged"].meshes[1]));
+    assert!(r.models["paged"].mats[1].shadow_receiver_only);
+    frame.entities = serde_json::from_value(serde_json::json!([
+        {"id":"panel","asset":"paged"}
+    ]))
+    .unwrap();
+    frame.camera.eye = [0., 0.6, 3.2];
+    let _ = pixels(&mut r, &mut target, &frame);
+    assert_eq!(r.last_instances, 2);
+    assert_eq!(
+        r.last_triangles, 3,
+        "streamed mixed page keeps the flagged primitive out of shadow batches"
+    );
+}

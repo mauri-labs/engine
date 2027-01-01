@@ -40,6 +40,14 @@ use std::collections::{HashMap, HashSet};
 
 pub use engine_persistence::{scoped::SaveKind, session::SessionSaves};
 
+/// Opaque host state for pending live display-limit requests.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct DisplayLimits {
+    pending: Option<(u32, Option<f32>)>,
+    sent: Option<(u32, Option<f32>)>,
+}
+
 pub trait Game {
     /// Stable product key. Never derived from a launch URL or asset.
     fn game_id(&self) -> &'static str;
@@ -116,6 +124,12 @@ pub struct Io {
     /// The scene has successfully presented the current installed content.
     pub confirm_content: bool,
     pub redraw: bool,
+    /// Pending live display limits. Hosts apply a pending change at the next
+    /// frame boundary. Games that never call [`Io::set_display_limits`] leave
+    /// host defaults untouched. Public so `Io { size, ..Default::default() }`
+    /// stays constructible from other crates.
+    #[doc(hidden)]
+    pub display_limits: DisplayLimits,
 }
 impl Io {
     #[cfg(not(target_arch="wasm32"))]
@@ -196,6 +210,39 @@ impl Io {
         self.gravity = None;
         self.held.clear();
         self.pressed.clear();
+    }
+
+    /// Request 30 or 60 fps, or `0` for the display refresh, and an optional
+    /// pixel-ratio cap. `None` keeps the native scale. Hosts apply the change
+    /// at a frame boundary without restarting. Invalid values are ignored.
+    pub fn set_display_limits(&mut self, fps: u32, max_dpr: Option<f32>) {
+        let fps = match fps {
+            0 | 30 | 60 => fps,
+            _ => return,
+        };
+        let max_dpr = match max_dpr {
+            Some(dpr) if dpr.is_finite() && dpr > 0.0 => Some(dpr),
+            Some(_) => return,
+            None => None,
+        };
+        let next = (fps, max_dpr);
+        if self.display_limits.pending == Some(next) {
+            return;
+        }
+        if self.display_limits.sent == Some(next) {
+            // Last valid request is already applied; drop a newer pending change.
+            self.display_limits.pending = None;
+            return;
+        }
+        self.display_limits.pending = Some(next);
+        self.redraw = true;
+    }
+
+    /// Consume a pending display-limit request once. `None` when unchanged.
+    pub fn take_display_limits(&mut self) -> Option<(u32, Option<f32>)> {
+        let next = self.display_limits.pending.take()?;
+        self.display_limits.sent = Some(next);
+        Some(next)
     }
 }
 
@@ -328,5 +375,41 @@ mod clock_tests {
         previous = None;
         assert!(!io.begin_frame(&mut previous, 50.));
         assert_eq!(io.dt, 0.);
+    }
+
+    #[test]
+    fn display_limits_publish_once_and_ignore_invalid_or_repeat() {
+        let mut io = Io::default();
+        assert_eq!(io.take_display_limits(), None);
+        io.set_display_limits(45, Some(1.25));
+        io.set_display_limits(30, Some(0.0));
+        io.set_display_limits(30, Some(f32::NAN));
+        assert_eq!(io.take_display_limits(), None);
+        assert!(!io.redraw);
+        io.set_display_limits(30, Some(1.25));
+        assert!(io.redraw);
+        assert_eq!(io.take_display_limits(), Some((30, Some(1.25))));
+        assert_eq!(io.take_display_limits(), None);
+        io.set_display_limits(30, Some(1.25));
+        assert_eq!(io.take_display_limits(), None);
+        io.set_display_limits(60, None);
+        assert_eq!(io.take_display_limits(), Some((60, None)));
+        io.set_display_limits(0, None);
+        assert_eq!(io.take_display_limits(), Some((0, None)));
+    }
+
+    #[test]
+    fn display_limits_last_valid_request_cancels_unsent_change() {
+        let mut io = Io {
+            size: [1, 1],
+            ..Default::default()
+        };
+        io.set_display_limits(30, Some(1.25));
+        assert_eq!(io.take_display_limits(), Some((30, Some(1.25))));
+        io.set_display_limits(60, None);
+        io.set_display_limits(30, Some(1.25));
+        assert_eq!(io.take_display_limits(), None);
+        io.set_display_limits(60, None);
+        assert_eq!(io.take_display_limits(), Some((60, None)));
     }
 }

@@ -30,8 +30,9 @@
 //!   the native host.
 //! - Pointer, touch and scroll also append the same `io.events` objects as the
 //!   native host (`kind: pointer|scroll`).
-//! - [`Browser::take_requests`], [`Browser::deliver`], [`Browser::take_save`]
-//!   and [`Browser::take_events`] move host I/O across the wasm boundary.
+//! - [`Browser::take_requests`], [`Browser::deliver`], [`Browser::take_save`],
+//!   [`Browser::take_events`] and [`Browser::take_display_limits`] move host I/O
+//!   across the wasm boundary.
 //! - [`crate::Io::motion_wanted`], [`crate::Io::motion_request`],
 //!   [`Browser::set_gravity`], [`Browser::clear_gravity`] and
 //!   [`Browser::deny_motion`] sync opt-in device tilt. Gravity is a unit vector
@@ -542,6 +543,16 @@ impl Browser {
     pub fn take_events(&mut self) -> String {
         let events = std::mem::take(&mut self.player.io.events);
         serde_json::to_string(&events).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Consume a pending [`crate::Io::set_display_limits`] request once.
+    /// `None` when the game did not change fps or the optional DPR cap.
+    pub fn take_display_limits(&mut self) -> Option<String> {
+        let (fps, max_dpr) = self.player.io.take_display_limits()?;
+        Some(match max_dpr {
+            Some(dpr) => format!("{{\"fps\":{fps},\"max_dpr\":{dpr}}}"),
+            None => format!("{{\"fps\":{fps},\"max_dpr\":null}}"),
+        })
     }
 
     pub fn take_error(&mut self) -> Option<String> {

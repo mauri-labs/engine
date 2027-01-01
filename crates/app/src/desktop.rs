@@ -83,6 +83,33 @@ impl FrameClock {
         }
         self.next = Some(next + period);
     }
+
+    fn set_fps(&mut self, fps: u32) {
+        let fps = if fps == 30 || fps == 60 { fps } else { 0 };
+        if self.fps != fps {
+            self.fps = fps;
+            self.next = None;
+        }
+    }
+}
+
+fn apply_live_display_limits(
+    graphics: &mut DesktopGraphics,
+    pace: &mut FrameClock,
+    fps: u32,
+    max_dpr: Option<f32>,
+) -> bool {
+    let fps = if fps == 30 || fps == 60 { fps } else { 0 };
+    let max_dpr = match max_dpr {
+        Some(dpr) if dpr.is_finite() && dpr > 0.0 => Some(dpr),
+        Some(_) => return false,
+        None => None,
+    };
+    let dpr_changed = graphics.max_dpr != max_dpr;
+    graphics.fps = fps;
+    graphics.max_dpr = max_dpr;
+    pace.set_fps(fps);
+    dpr_changed
 }
 
 struct Host {
@@ -517,6 +544,11 @@ impl Host {
                 }
                 player.io.events.clear();
                 self.pending_input = false;
+                if let Some((fps, max_dpr)) = player.io.take_display_limits() {
+                    if apply_live_display_limits(&mut self.graphics, &mut self.pace, fps, max_dpr) {
+                        self.again = true;
+                    }
+                }
                 self.pump_audio();
                 if let Err(error) = self.flush_save() {
                     self.fail(el, error);
@@ -907,5 +939,43 @@ mod tests {
         assert_eq!(from_start.next, Some(started + period));
         assert!(from_start.due(started + period));
         assert_eq!(after_stall.next, Some(stalled + period));
+    }
+
+    #[test]
+    fn desktop_live_limits_apply_at_frame_boundary_and_keep_pointer() {
+        let mut graphics = DesktopGraphics::default();
+        let mut pace = FrameClock::new(graphics.fps);
+        assert!(apply_live_display_limits(
+            &mut graphics,
+            &mut pace,
+            30,
+            Some(1.25)
+        ));
+        assert_eq!(graphics.fps, 30);
+        assert_eq!(pace.fps, 30);
+        assert_eq!(graphics.max_dpr, Some(1.25));
+        let (size, ppp) = display_extent([2560, 1440], 2.0, graphics.max_dpr);
+        assert_eq!(size, [1600, 900]);
+        assert_eq!(ppp, 1.25);
+        assert_eq!(logical_pointer(2560.0, 1440.0, 2.0), (1280.0, 720.0));
+        assert!(!apply_live_display_limits(
+            &mut graphics,
+            &mut pace,
+            60,
+            Some(1.25)
+        ));
+        assert_eq!(graphics.fps, 60);
+        assert_eq!(pace.fps, 60);
+        assert!(apply_live_display_limits(&mut graphics, &mut pace, 0, None));
+        assert_eq!(graphics.fps, 0);
+        assert_eq!(graphics.max_dpr, None);
+        assert_eq!(
+            display_extent([2560, 1440], 2.0, graphics.max_dpr),
+            ([2560, 1440], 2.0)
+        );
+        let mut io = crate::Io::default();
+        io.set_display_limits(30, Some(1.25));
+        assert_eq!(io.take_display_limits(), Some((30, Some(1.25))));
+        assert_eq!(io.take_display_limits(), None);
     }
 }

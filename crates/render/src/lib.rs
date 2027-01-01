@@ -174,6 +174,8 @@ pub enum ShadowCasterProxy {
         wheel_half_width: f32,
         hubs: [[f32; 3]; 4],
     },
+    /// Suppress shadow casting. Forward colour and shadow receiving stay intact.
+    Disabled,
 }
 impl ShadowCasterProxy {
     fn positive(values: &[f32]) -> bool {
@@ -193,6 +195,7 @@ impl ShadowCasterProxy {
                     && Self::positive(&[*wheel_radius, *wheel_half_width])
                     && hubs.iter().flatten().all(|v| v.is_finite())
             }
+            Self::Disabled => true,
         };
         if ok {
             Ok(())
@@ -222,6 +225,7 @@ impl ShadowCasterProxy {
                 wheel_half_width: wheel_half_width.to_bits(),
                 hubs: hubs.map(bits3),
             },
+            Self::Disabled => ShadowProxyKey::Disabled,
         }
     }
     fn primitive(&self) -> Primitive {
@@ -240,6 +244,7 @@ impl ShadowCasterProxy {
                 wheel_half_width,
                 hubs.map(Vec3::from),
             ),
+            Self::Disabled => unreachable!("Disabled casters do not allocate a model"),
         }
     }
 }
@@ -254,6 +259,7 @@ enum ShadowProxyKey {
         wheel_half_width: u32,
         hubs: [[u32; 3]; 4],
     },
+    Disabled,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -299,6 +305,7 @@ struct MaterialTargetSource {
 struct SurfaceMaterial {
     pipeline: usize,
     opaque_depth: bool,
+    shadow_receiver_only: bool,
     bind: BindGroup,
     mode: usize,
     target_source: Option<MaterialTargetSource>,
@@ -416,6 +423,10 @@ pub struct Renderer {
     white: TextureView,
     empty_page_table: Buffer,
     pipelines: Vec<RenderPipeline>,
+    cached_forward: [Option<Vec<RenderPipeline>>; 2],
+    forward_shader: ShaderModule,
+    forward_layout: PipelineLayout,
+    msaa4: bool,
     models: HashMap<String, Model>,
     shadow_caster_proxies: HashMap<String, ShadowProxyKey>,
     shadow_proxy_models: HashMap<ShadowProxyKey, Model>,
@@ -532,6 +543,63 @@ fn attachment(device: &Device, width: u32, height: u32, format: TextureFormat, s
         })
         .create_view(&Default::default())
 }
+fn forward_slot(samples: u32) -> usize {
+    usize::from(samples == 4)
+}
+fn forward_pipelines(
+    device: &Device,
+    layout: &PipelineLayout,
+    shader: &ShaderModule,
+    format: TextureFormat,
+    samples: u32,
+) -> Vec<RenderPipeline> {
+    let mut pipelines = Vec::new();
+    // Four generic modes, the same four unlit modes and two opaque
+    // modes. Keep the old state index separate for ordering and depth.
+    for (entry, blend) in [
+        ("fs", false), ("fs", true),
+        ("fs_unlit", false), ("fs_unlit", true),
+        ("fs_opaque", false),
+    ] {
+        for double in [false, true] {
+            pipelines.push(device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("Forward material"),
+                layout: Some(layout),
+                vertex: VertexState {
+                    module: shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &vertex_layouts(),
+                },
+                fragment: Some(FragmentState {
+                    module: shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(ColorTargetState {
+                        format,
+                        blend: blend.then_some(BlendState::ALPHA_BLENDING),
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                primitive: PrimitiveState {
+                    cull_mode: if double { None } else { Some(Face::Back) },
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: TextureFormat::Depth24Plus,
+                    depth_write_enabled: !blend,
+                    depth_compare: CompareFunction::LessEqual,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState {count:samples,..Default::default()},
+                multiview: None,
+                cache: None,
+            }));
+        }
+    }
+    pipelines
+}
 fn instances(device: &Device, n: usize) -> Buffer {
     device.create_buffer(&BufferDescriptor {
         label: Some("Visible instances"),
@@ -588,7 +656,13 @@ fn upload_group(device: &Device, primitives: Vec<Primitive>, mats: &[SurfaceMate
             let start = ids[0];
             let end = start + ids.len();
             let group = &primitives[start..end];
-            let eligible: Vec<_> = group.iter().map(|p| mats[p.material].opaque_depth).collect();
+            let eligible: Vec<_> = group
+                .iter()
+                .map(|p| {
+                    let mat = &mats[p.material];
+                    mat.opaque_depth && !mat.shadow_receiver_only
+                })
+                .collect();
             let batch = depth_batch::build(device, group, &eligible);
             for (dst, value) in depth[start..end].iter_mut().zip(batch) {
                 *dst = value;
@@ -726,8 +800,9 @@ impl Renderer {
         let flags=|f:TextureFormat| if adapter.get_info().backend==Backend::BrowserWebGpu {
             f.guaranteed_format_features(device.features()).flags
         }else{adapter.get_texture_format_features(f).flags};
-        let samples=if requested==4 && flags(format).contains(TextureFormatFeatureFlags::MULTISAMPLE_X4 | TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
-            && flags(TextureFormat::Depth24Plus).contains(TextureFormatFeatureFlags::MULTISAMPLE_X4){4}else{1};
+        let msaa4 = flags(format).contains(TextureFormatFeatureFlags::MULTISAMPLE_X4 | TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+            && flags(TextureFormat::Depth24Plus).contains(TextureFormatFeatureFlags::MULTISAMPLE_X4);
+        let samples = if requested == 4 && msaa4 { 4 } else { 1 };
         device.push_error_scope(ErrorFilter::Validation);
         let camera_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Scene"),
@@ -781,51 +856,7 @@ impl Renderer {
             bind_group_layouts: &[&camera_layout, &mats, &skin_layout, &shadow.layout],
             push_constant_ranges: &[],
         });
-        let mut pipelines = Vec::new();
-        // Four generic modes, the same four unlit modes and two opaque
-        // modes. Keep the old state index separate for ordering and depth.
-        for (entry, blend) in [
-            ("fs", false), ("fs", true),
-            ("fs_unlit", false), ("fs_unlit", true),
-            ("fs_opaque", false),
-        ] {
-            for double in [false, true] {
-                pipelines.push(device.create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some("Forward material"),
-                    layout: Some(&layout),
-                    vertex: VertexState {
-                        module: &shader,
-                        entry_point: Some("vs"),
-                        compilation_options: Default::default(),
-                        buffers: &vertex_layouts(),
-                    },
-                    fragment: Some(FragmentState {
-                        module: &shader,
-                        entry_point: Some(entry),
-                        compilation_options: Default::default(),
-                        targets: &[Some(ColorTargetState {
-                            format,
-                            blend: blend.then_some(BlendState::ALPHA_BLENDING),
-                            write_mask: ColorWrites::ALL,
-                        })],
-                    }),
-                    primitive: PrimitiveState {
-                        cull_mode: if double { None } else { Some(Face::Back) },
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(DepthStencilState {
-                        format: TextureFormat::Depth24Plus,
-                        depth_write_enabled: !blend,
-                        depth_compare: CompareFunction::LessEqual,
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: MultisampleState {count:samples,..Default::default()},
-                    multiview: None,
-                    cache: None,
-                }));
-            }
-        }
+        let pipelines = forward_pipelines(&device, &layout, &shader, format, samples);
         let (ub, bind) = scene_block(&device, &camera_layout, "Scene matrices");
         let skin = uniform(&device, "Skin palette", 4096);
         let bones = bind_block(&device, &skin_layout, &skin);
@@ -911,6 +942,10 @@ impl Renderer {
             palette_upload_bytes: 0,
             pose_scratch: Default::default(),
             pipelines,
+            cached_forward: [None, None],
+            forward_shader: shader,
+            forward_layout: layout,
+            msaa4,
             last_draws: 0,
             last_instances: 0,
             last_triangles: 0,
@@ -985,6 +1020,9 @@ impl Renderer {
         });
     }
     fn ensure_shadow_proxy_model(&mut self, proxy: &ShadowCasterProxy, key: ShadowProxyKey) {
+        if matches!(proxy, ShadowCasterProxy::Disabled) {
+            return;
+        }
         if !self.shadow_proxy_models.contains_key(&key) {
             let model = self.rigid_model(proxy.primitive());
             self.shadow_proxy_models.insert(key, model);
@@ -1093,6 +1131,7 @@ impl Renderer {
         SurfaceMaterial {
             pipeline,
             opaque_depth,
+            shadow_receiver_only: m.shadow_receiver_only,
             bind,
             mode,
             target_source,
@@ -1493,6 +1532,46 @@ impl Renderer {
     pub fn format(&self) -> TextureFormat {
         self.format
     }
+    /// Request 1 or 4 forward coverage samples. Returns the effective count
+    /// after the same format/device fallback as [`Self::with_samples`].
+    /// Unchanged counts allocate nothing. A switch rebuilds depth/MSAA
+    /// attachments, reuses cached forward pipelines, and drops sample-dependent
+    /// mirror targets and debug-line pipelines. Presentation rebuilds on the
+    /// next composite when edge filtering applicability changes.
+    pub fn set_scene_samples(&mut self, requested: u32) -> u32 {
+        if !matches!(requested, 1 | 4) {
+            return self.samples;
+        }
+        let samples = if requested == 4 && self.msaa4 { 4 } else { 1 };
+        if samples == self.samples {
+            return samples;
+        }
+        let old = forward_slot(self.samples);
+        let new = forward_slot(samples);
+        self.cached_forward[old] = Some(std::mem::take(&mut self.pipelines));
+        self.pipelines = self.cached_forward[new].take().unwrap_or_else(|| {
+            forward_pipelines(
+                &self.device,
+                &self.forward_layout,
+                &self.forward_shader,
+                self.format,
+                samples,
+            )
+        });
+        self.samples = samples;
+        self.depth = attachment(
+            &self.device,
+            self.width,
+            self.height,
+            TextureFormat::Depth24Plus,
+            samples,
+        );
+        self.multisampled =
+            (samples > 1).then(|| attachment(&self.device, self.width, self.height, self.format, samples));
+        self.view_targets.clear();
+        self.debug_lines = Default::default();
+        samples
+    }
     pub fn resize(&mut self, w: u32, h: u32) {
         let (w, h) = engine_embedded::gpu::surface_extent(w, h, self.surface_cap);
         if (w, h) != (self.width, self.height) {
@@ -1600,6 +1679,7 @@ impl Renderer {
     }
     /// Replace near/far shadow casters for `entity_id` with a low-poly proxy.
     /// The colour pass keeps the original mesh. `None` restores original casters.
+    /// [`ShadowCasterProxy::Disabled`] suppresses casting without a proxy mesh.
     /// Invalid input leaves the previous mapping intact. Defaults stay unchanged.
     pub fn set_shadow_caster_proxy(
         &mut self,
@@ -1826,8 +1906,10 @@ impl Renderer {
             let (mut forward_entity,mut shadow_entity)=(false,false);
             let mut entity_casts_shadow = true;
             let mut append = |index: usize, matrix: Mat4, palette: usize, casts_shadow:bool, bounds:Option<(Vec3,Vec3)>| {
-                let casts_shadow = casts_shadow && original_shadow;
                 let mesh = &model.meshes[index];
+                let casts_shadow = casts_shadow
+                    && original_shadow
+                    && !model.mats[mesh.mat].shadow_receiver_only;
                 let center = matrix.transform_point3(mesh.center);
                 // Transform the local bounding sphere into a conservative world-space box.
                 let spread = (matrix.x_axis.truncate().abs()

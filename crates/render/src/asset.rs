@@ -51,6 +51,8 @@ pub struct Material {
     pub clearcoat_roughness: f32,
     /// Opt-in foliage discard inside scene contact-cutout boxes.
     pub contact_cutout: bool,
+    /// Opt-in: draw and receive shadows without casting or joining rigid depth batches.
+    pub shadow_receiver_only: bool,
 }
 impl Default for Material {
     fn default() -> Self {
@@ -74,6 +76,7 @@ impl Default for Material {
             clearcoat: 0.,
             clearcoat_roughness: 0.,
             contact_cutout: false,
+            shadow_receiver_only: false,
         }
     }
 }
@@ -660,6 +663,11 @@ impl MeshParts {
                     .as_ref()
                     .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
                     .is_some_and(|v| v["contactCutout"] == true),
+                shadow_receiver_only: mat
+                    .extras()
+                    .as_ref()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+                    .is_some_and(|v| v["shadowReceiverOnly"] == true),
             };
             material.validate()?;
             materials.push(material);
@@ -1137,5 +1145,113 @@ mod image_decoder_tests {
         let mut decoder = ImageDecoder::new(&external).unwrap();
         assert!(decoder.step().is_err());
         assert!(Asset::load(&external).is_err());
+    }
+}
+
+#[cfg(test)]
+mod shadow_receiver_only_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn push_aligned(bin: &mut Vec<u8>, bytes: &[u8]) -> (usize, usize) {
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let offset = bin.len();
+        bin.extend_from_slice(bytes);
+        (offset, bytes.len())
+    }
+
+    fn pack_glb(root: serde_json::Value, mut bin: Vec<u8>) -> Vec<u8> {
+        let mut json_bytes = serde_json::to_vec(&root).unwrap();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total_len);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    fn material_glb(materials: serde_json::Value) -> Vec<u8> {
+        let mut bin = Vec::new();
+        let positions: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let (pos_off, pos_len) = push_aligned(&mut bin, bytemuck::cast_slice(&positions));
+        let mats = materials.as_array().cloned().unwrap_or_else(|| vec![materials]);
+        let primitives: Vec<_> = (0..mats.len())
+            .map(|i| json!({ "attributes": { "POSITION": 0 }, "material": i }))
+            .collect();
+        pack_glb(
+            json!({
+                "asset": { "version": "2.0" },
+                "scene": 0,
+                "scenes": [{ "nodes": [0] }],
+                "nodes": [{ "mesh": 0 }],
+                "meshes": [{ "primitives": primitives }],
+                "materials": mats,
+                "buffers": [{ "byteLength": bin.len() }],
+                "bufferViews": [{ "buffer": 0, "byteOffset": pos_off, "byteLength": pos_len }],
+                "accessors": [{
+                    "bufferView": 0,
+                    "componentType": 5126,
+                    "count": 3,
+                    "type": "VEC3",
+                    "min": [0.0, 0.0, 0.0],
+                    "max": [1.0, 1.0, 0.0]
+                }]
+            }),
+            bin,
+        )
+    }
+
+    #[test]
+    fn shadow_receiver_only_defaults_false_and_parses_explicit_true() {
+        assert!(!Material::default().shadow_receiver_only);
+        let plain = Asset::load(&material_glb(json!([{}]))).unwrap();
+        assert!(!plain.materials[0].shadow_receiver_only);
+        assert!(!plain.materials[0].contact_cutout);
+
+        let flagged = Asset::load(&material_glb(json!([{
+            "extras": { "shadowReceiverOnly": true }
+        }])))
+        .unwrap();
+        assert!(flagged.materials[0].shadow_receiver_only);
+        assert!(!flagged.materials[0].contact_cutout);
+        assert_eq!(
+            flagged.materials[0].uniform_data(),
+            plain.materials[0].uniform_data()
+        );
+
+        for extras in [
+            json!({ "shadowReceiverOnly": false }),
+            json!({ "shadowReceiverOnly": "true" }),
+            json!({ "shadowReceiverOnly": 1 }),
+            json!({ "contactCutout": true }),
+        ] {
+            let asset = Asset::load(&material_glb(json!([{ "extras": extras }]))).unwrap();
+            assert!(!asset.materials[0].shadow_receiver_only);
+        }
+
+        let mixed = Asset::load(&material_glb(json!([
+            { "extras": { "contactCutout": true } },
+            { "extras": { "shadowReceiverOnly": true } }
+        ])))
+        .unwrap();
+        assert!(mixed.materials[0].contact_cutout);
+        assert!(!mixed.materials[0].shadow_receiver_only);
+        assert!(!mixed.materials[1].contact_cutout);
+        assert!(mixed.materials[1].shadow_receiver_only);
+        assert!(!mixed.materials[2].shadow_receiver_only);
     }
 }

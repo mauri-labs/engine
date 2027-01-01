@@ -23,7 +23,10 @@
 // host.max_texture_size(). Optional canvas data-max-dpr caps that ratio;
 // pointer and touch stay in CSS pixels. Optional canvas data-fps="30" or
 // data-fps="60" paces drawing on requestAnimationFrame deadlines. Absent
-// attributes keep native refresh and devicePixelRatio. Frames use
+// attributes keep native refresh and devicePixelRatio. The game may later call
+// Io::set_display_limits; the adapter consumes Browser.take_display_limits once
+// after a frame and applies fps and an optional DPR cap at that boundary.
+// Absent live requests keep the canvas attributes. Frames use
 // requestAnimationFrame only when Browser.frame returns true, when a paced
 // draw is still waiting for its deadline, or when input, resize or an asset
 // delivery arrives. Idle sessions schedule no frames and no timers.
@@ -383,11 +386,17 @@ export function readCanvasRenderCaps(canvas) {
 // Fractional rAF deadlines. A 60 Hz display keeps 60, a 30 cap stays on 30,
 // and sub-millisecond timestamp jitter does not drop 60 to 30 or 30 to 20.
 export function createFrameDeadline(fps = 0) {
-  const cap = fps === 30 || fps === 60 ? fps : 0;
+  let cap = fps === 30 || fps === 60 ? fps : 0;
   let next = -Infinity;
   return {
     get fps() {
       return cap;
+    },
+    setFps(value) {
+      const nextCap = value === 30 || value === 60 ? value : 0;
+      if (nextCap === cap) return;
+      cap = nextCap;
+      next = -Infinity;
     },
     due(now) {
       if (!cap) return true;
@@ -401,6 +410,25 @@ export function createFrameDeadline(fps = 0) {
     reset() {
       next = -Infinity;
     },
+  };
+}
+
+function parseDisplayLimits(raw) {
+  if (raw == null || raw === "") return null;
+  let value = raw;
+  if (typeof raw === "string") {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== "object") return null;
+  const fps = Number(value.fps);
+  const maxDpr = value.max_dpr == null ? Infinity : Number(value.max_dpr);
+  return {
+    fps: fps === 30 || fps === 60 ? fps : 0,
+    maxDpr: Number.isFinite(maxDpr) && maxDpr > 0 ? maxDpr : Infinity,
   };
 }
 
@@ -498,7 +526,8 @@ export async function run(open, canvas, options = {}) {
     throw error;
   }
 
-  const { fps: fpsCap, maxDpr } = readCanvasRenderCaps(canvas);
+  const { fps: fpsCap, maxDpr: initialMaxDpr } = readCanvasRenderCaps(canvas);
+  let maxDpr = initialMaxDpr;
   const deadline = createFrameDeadline(fpsCap);
 
   let disposed = false;
@@ -645,6 +674,23 @@ export async function run(open, canvas, options = {}) {
     lastDpr = dpr;
     host.resize(width, height, dpr);
     requestFrame();
+  }
+
+  function consumeDisplayLimits() {
+    if (typeof host.take_display_limits !== "function") return;
+    let raw;
+    try {
+      raw = host.take_display_limits();
+    } catch {
+      return;
+    }
+    const limits = parseDisplayLimits(raw);
+    if (!limits) return;
+    deadline.setFps(limits.fps);
+    if (limits.maxDpr === maxDpr) return;
+    maxDpr = limits.maxDpr;
+    lastDpr = 0;
+    resize();
   }
 
   function drainHost(target, loadAssets) {
@@ -885,6 +931,7 @@ export async function run(open, canvas, options = {}) {
     try {
       again = !!host.frame(performance.now() / 1000);
       flushHost();
+      consumeDisplayLimits();
     } catch (error) {
       if (!disposed) showError(canvas, error?.message || error);
       drawing = false;

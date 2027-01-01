@@ -176,6 +176,12 @@ function mockHost(queue = []) {
     frame(now) { host.frames.push(now); return false },
     take_checkpoint() { return null },
     take_events() { return '[]' },
+    displayLimits: null,
+    take_display_limits() {
+      const next = host.displayLimits
+      host.displayLimits = null
+      return next
+    },
     take_error() { return null },
     take_requests() {
       const out = host.queue
@@ -513,6 +519,15 @@ test('frame deadline keeps 30 and 60 without 60 to 30 or 30 to 20 jitter', () =>
   const uncapped = createFrameDeadline(0)
   assert.equal(uncapped.due(0), true)
   assert.equal(uncapped.due(1), true)
+  const live = createFrameDeadline(0)
+  live.setFps(30)
+  assert.equal(live.fps, 30)
+  let count = 0
+  for (let i = 0; i < 60; i++) if (live.due(Math.round(i * 1000 / 60))) count++
+  assert.equal(count, 30)
+  live.setFps(0)
+  assert.equal(live.fps, 0)
+  assert.equal(live.due(0), true)
 })
 
 async function assertFpsCap(t, fps) {
@@ -596,6 +611,84 @@ test('absent canvas caps keep native devicePixelRatio', async (t) => {
   await env.pumpFrames()
   assert.deepEqual(host.resizes.at(-1), [128, 128, 2])
   session.dispose()
+})
+
+test('live display limits apply fps and dpr after a frame without polling', async (t) => {
+  const host = mockHost()
+  let drawing = true
+  let takes = 0
+  host.frame = (now) => {
+    host.frames.push(now)
+    return drawing
+  }
+  const originalTake = host.take_display_limits
+  host.take_display_limits = () => {
+    takes++
+    return originalTake()
+  }
+  const env = installBrowser(t)
+  env.window.devicePixelRatio = 2
+  const session = await run(async () => host, env.canvas)
+  await env.pumpFrames()
+  assert.deepEqual(host.resizes.at(-1), [128, 128, 2])
+  const takesAfterStart = takes
+  host.displayLimits = JSON.stringify({fps: 30, max_dpr: 1.25})
+  for (let i = 0; i < 8; i++) {
+    const batch = env.raf.splice(0)
+    for (const cb of batch) cb(Math.round(i * 1000 / 60))
+    await flush()
+  }
+  assert.ok(takes > takesAfterStart)
+  assert.equal(host.displayLimits, null)
+  assert.deepEqual(host.resizes.at(-1), [80, 80, 1.25])
+  env.fire('canvas', 'pointerdown', {
+    pointerType: 'mouse', pointerId: 1, button: 0, clientX: 16, clientY: 20,
+    altKey: false, ctrlKey: false, shiftKey: false, metaKey: false,
+  })
+  assert.deepEqual(host.pointers.at(-1), {x: 16, y: 20, button: 0, pressed: true})
+  host.frames.length = 0
+  for (let i = 0; i < 60; i++) {
+    const batch = env.raf.splice(0)
+    for (const cb of batch) cb(Math.round((i + 8) * 1000 / 60))
+    await flush()
+  }
+  assert.equal(host.frames.length, 30)
+  drawing = false
+  for (let i = 68; i < 80; i++) {
+    const batch = env.raf.splice(0)
+    for (const cb of batch) cb(Math.round(i * 1000 / 60))
+    await flush()
+  }
+  assert.equal(env.raf.length, 0, 'idle must not keep requesting frames')
+  const idleTakes = takes
+  await flush()
+  assert.equal(takes, idleTakes, 'idle must not poll display limits')
+  host.displayLimits = JSON.stringify({fps: 0, max_dpr: null})
+  env.fire('canvas', 'pointerdown', {
+    pointerType: 'mouse', pointerId: 1, button: 0, clientX: 10, clientY: 12,
+    altKey: false, ctrlKey: false, shiftKey: false, metaKey: false,
+  })
+  for (let i = 80; i < 90; i++) {
+    const batch = env.raf.splice(0)
+    for (const cb of batch) cb(Math.round(i * 1000 / 60))
+    await flush()
+    if (!env.raf.length) break
+  }
+  assert.deepEqual(host.resizes.at(-1), [128, 128, 2])
+  session.dispose()
+})
+
+test('untouched games keep canvas caps when take_display_limits stays empty', async (t) => {
+  const host = mockHost()
+  const env = installBrowser(t)
+  env.window.devicePixelRatio = 2
+  env.canvas.dataset.maxDpr = '1.25'
+  env.canvas.dataset.fps = '60'
+  const session = await run(async () => host, env.canvas)
+  await env.pumpFrames()
+  assert.deepEqual(host.resizes.at(-1), [80, 80, 1.25])
+  session.dispose()
+  assert.equal(env.raf.length, 0)
 })
 
 test('root inflate stays inside the same lifetime and late roots are ignored', async (t) => {
