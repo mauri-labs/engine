@@ -269,3 +269,201 @@ fn gpu_static_hint_does_not_reorder_coplanar_instances() {
     assert!(pixels(&mut r, &mut target, &frame) == reference);
     assert!(pixels(&mut r, &mut target, &frame) == reference);
 }
+
+fn triangle_count(primitive: &crate::asset::Primitive) -> usize {
+    primitive.indices.len() / 3
+}
+
+fn primitive_aabb(primitive: &crate::asset::Primitive) -> (Vec3, Vec3) {
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for vertex in &primitive.vertices {
+        let p = Vec3::from(vertex.position);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    (lo, hi)
+}
+
+#[test]
+fn shadow_proxy_geometry_stays_within_car_triangle_budget() {
+    let hull = shape::hull(Vec3::new(0.9, 0.55, 2.1));
+    let wheel = shape::cylinder_x(0.32, 0.12, 10);
+    let car = shape::car(
+        Vec3::new(0.9, 0.55, 2.1),
+        0.32,
+        0.12,
+        [
+            Vec3::new(-0.75, -0.35, 1.2),
+            Vec3::new(0.75, -0.35, 1.2),
+            Vec3::new(-0.75, -0.35, -1.2),
+            Vec3::new(0.75, -0.35, -1.2),
+        ],
+    );
+    let hull_tris = triangle_count(&hull);
+    let wheel_tris = triangle_count(&wheel);
+    let car_tris = triangle_count(&car);
+    assert!(hull_tris > 12 && hull_tris <= 120, "hull tris {hull_tris}");
+    assert!(wheel_tris > 12 && wheel_tris <= 48, "wheel tris {wheel_tris}");
+    assert_eq!(car_tris, hull_tris + 4 * wheel_tris);
+    assert!(
+        (100..=300).contains(&car_tris) || car_tris < 100,
+        "car proxy tris {car_tris}"
+    );
+    assert!(car_tris <= 300, "car proxy tris {car_tris}");
+    let (lo, hi) = primitive_aabb(&hull);
+    assert!((hi.x - 0.9).abs() < 1e-5 && (lo.x + 0.9).abs() < 1e-5);
+    assert!((hi.y - 0.55).abs() < 1e-5 && (lo.y + 0.55).abs() < 1e-5);
+    assert!((hi.z - 2.1).abs() < 1e-5 && (lo.z + 2.1).abs() < 1e-5);
+    let boxed = shape::box_half(Vec3::new(0.5, 0.5, 0.5));
+    assert_eq!(triangle_count(&boxed), 12);
+}
+
+#[test]
+fn shadow_proxy_defaults_leave_entity_deserialization_unchanged() {
+    let frame: Frame = serde_json::from_value(serde_json::json!({
+        "entities": [{"id":"car","shape":"box"}]
+    }))
+    .unwrap();
+    assert_eq!(frame.entities[0].id, "car");
+    assert!(frame.entities[0].visible);
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_shadow_caster_proxy_keeps_color_and_skips_original_casters() {
+    let mut r = renderer();
+    let mut target = ViewTarget::create(&r, 64, 48).unwrap();
+    let frame: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,1.4,4.2]},
+        "lighting": {"shadows":true, "shadow_bounds":[[-8.,-2.,-8.],[8.,6.,8.]]},
+        "entities": [
+            {"id":"floor","shape":"box","position":[0.,-0.6,0.],"scale":[6.,0.15,6.]},
+            {"id":"body","shape":"sphere","position":[0.,0.2,0.]},
+            {"id":"wheel","shape":"sphere","position":[0.7,-0.15,0.4],"scale":[0.28,0.28,0.28]}
+        ]
+    }))
+    .unwrap();
+    let detailed = pixels(&mut r, &mut target, &frame);
+    let sphere_tris = triangle_count(&shape::sphere()) as u64;
+    assert_eq!(r.last_instances, 3);
+    assert_eq!(
+        r.last_triangles,
+        (12 + sphere_tris + sphere_tris) * 2,
+        "forward and one shadow tile still use the original meshes by default"
+    );
+    assert!(r
+        .set_shadow_caster_proxy("", Some(ShadowCasterProxy::Box { half_extents: [0.5; 3] }))
+        .is_err());
+    assert!(r
+        .set_shadow_caster_proxy(
+            "body",
+            Some(ShadowCasterProxy::Hull {
+                half_extents: [0., 0.5, 0.5]
+            })
+        )
+        .is_err());
+    r.set_shadow_caster_proxy(
+        "body",
+        Some(ShadowCasterProxy::Hull {
+            half_extents: [0.5, 0.5, 0.5],
+        }),
+    )
+    .unwrap();
+    r.set_shadow_caster_proxy(
+        "wheel",
+        Some(ShadowCasterProxy::Wheel {
+            radius: 0.14,
+            half_width: 0.08,
+        }),
+    )
+    .unwrap();
+    let proxied = pixels(&mut r, &mut target, &frame);
+    let hull_tris = triangle_count(&shape::hull(Vec3::splat(0.5))) as u64;
+    let wheel_tris = triangle_count(&shape::cylinder_x(0.14, 0.08, 10)) as u64;
+    assert_eq!(r.last_instances, 3, "colour pass still draws the detailed meshes");
+    assert_eq!(
+        r.last_triangles,
+        12 + sphere_tris + sphere_tris + 12 + hull_tris + wheel_tris,
+        "near-less shadow tile must submit proxies instead of original spheres"
+    );
+    assert_ne!(detailed, proxied, "proxy casters should change the shadow, not skip lighting");
+    r.set_near_shadow_radius(Some(3.));
+    let _ = pixels(&mut r, &mut target, &frame);
+    assert_eq!(
+        r.last_triangles,
+        12 + sphere_tris + sphere_tris + (12 + hull_tris + wheel_tris) * 2,
+        "original spheres stay out of both near and far tiles"
+    );
+    r.set_shadow_caster_proxy("body", None).unwrap();
+    r.set_shadow_caster_proxy("wheel", None).unwrap();
+    r.set_near_shadow_radius(None);
+    let restored = pixels(&mut r, &mut target, &frame);
+    assert_eq!(restored, detailed);
+    assert_eq!(r.last_triangles, (12 + sphere_tris + sphere_tris) * 2);
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_shadow_caster_proxy_preserves_static_cache_grouping_and_car_budget() {
+    let mut r = renderer();
+    let mut target = ViewTarget::create(&r, 64, 48).unwrap();
+    let mut frame: Frame = serde_json::from_value(serde_json::json!({
+        "camera": {"eye":[0.,2.,5.]},
+        "lighting": {"shadows":true, "shadow_bounds":[[-10.,-10.,-10.],[10.,10.,10.]]},
+        "entities": [
+            {"id":"floor","shape":"box","position":[0.,-0.6,0.],"scale":[6.,0.15,6.]},
+            {"id":"wall","shape":"box","position":[-0.8,0.,0.]},
+            {"id":"car","shape":"sphere","position":[0.8,0.,0.]}
+        ]
+    }))
+    .unwrap();
+    r.set_static_shadow_entities(["floor".into(), "wall".into()]);
+    r.set_shadow_caster_proxy(
+        "car",
+        Some(ShadowCasterProxy::Car {
+            hull: [0.45, 0.28, 0.7],
+            wheel_radius: 0.16,
+            wheel_half_width: 0.07,
+            hubs: [
+                [-0.32, -0.18, 0.38],
+                [0.32, -0.18, 0.38],
+                [-0.32, -0.18, -0.38],
+                [0.32, -0.18, -0.38],
+            ],
+        }),
+    )
+    .unwrap();
+    let first = pixels(&mut r, &mut target, &frame);
+    assert!(!r.static_shadow.hit);
+    frame.entities[2].position[0] = 1.1;
+    frame.camera.eye[0] = 0.4;
+    let cached = pixels(&mut r, &mut target, &frame);
+    assert!(r.static_shadow.hit, "static floor and wall still reuse far depth");
+    let car_tris = triangle_count(&shape::car(
+        Vec3::new(0.45, 0.28, 0.7),
+        0.16,
+        0.07,
+        [
+            Vec3::new(-0.32, -0.18, 0.38),
+            Vec3::new(0.32, -0.18, 0.38),
+            Vec3::new(-0.32, -0.18, -0.38),
+            Vec3::new(0.32, -0.18, -0.38),
+        ],
+    )) as u64;
+    assert!(car_tris <= 300);
+    let sphere_tris = triangle_count(&shape::sphere()) as u64;
+    assert_eq!(r.last_instances, 3);
+    assert_eq!(
+        r.last_triangles,
+        12 + 12 + sphere_tris + car_tris,
+        "cached static boxes skip the far redraw; the moving car uses the proxy"
+    );
+    r.set_static_shadow_entities([]);
+    let direct = pixels(&mut r, &mut target, &frame);
+    assert_eq!(cached, direct);
+    r.clear_shadow_caster_proxies();
+    let original = pixels(&mut r, &mut target, &frame);
+    assert_ne!(original, first);
+    assert_eq!(r.last_triangles, (12 + 12 + sphere_tris) * 2);
+}

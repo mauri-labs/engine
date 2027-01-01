@@ -158,6 +158,103 @@ pub struct Entity {
     #[serde(default)]
     pub animation_layers: Vec<asset::AnimationLayer>,
 }
+/// Opt-in shadow-only caster. Dimensions are entity-local and receive the entity transform.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShadowCasterProxy {
+    /// Conservative box. `half_extents` are local half-sizes on XYZ.
+    Box { half_extents: [f32; 3] },
+    /// Wheel cylinder along local X.
+    Wheel { radius: f32, half_width: f32 },
+    /// Tapered multi-section body hull. Length is local Z, width X, height Y.
+    Hull { half_extents: [f32; 3] },
+    /// Hull plus four wheel cylinders in entity-local space.
+    Car {
+        hull: [f32; 3],
+        wheel_radius: f32,
+        wheel_half_width: f32,
+        hubs: [[f32; 3]; 4],
+    },
+}
+impl ShadowCasterProxy {
+    fn positive(values: &[f32]) -> bool {
+        values.iter().all(|v| v.is_finite() && *v > 0.)
+    }
+    fn validate(&self) -> Result<(), String> {
+        let ok = match self {
+            Self::Box { half_extents } | Self::Hull { half_extents } => Self::positive(half_extents),
+            Self::Wheel { radius, half_width } => Self::positive(&[*radius, *half_width]),
+            Self::Car {
+                hull,
+                wheel_radius,
+                wheel_half_width,
+                hubs,
+            } => {
+                Self::positive(hull)
+                    && Self::positive(&[*wheel_radius, *wheel_half_width])
+                    && hubs.iter().flatten().all(|v| v.is_finite())
+            }
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err("shadow caster proxy dimensions must be finite and positive".into())
+        }
+    }
+    fn cache_key(&self) -> ShadowProxyKey {
+        fn bits3(v: [f32; 3]) -> [u32; 3] {
+            v.map(f32::to_bits)
+        }
+        match *self {
+            Self::Box { half_extents } => ShadowProxyKey::Box(bits3(half_extents)),
+            Self::Wheel { radius, half_width } => ShadowProxyKey::Wheel {
+                radius: radius.to_bits(),
+                half_width: half_width.to_bits(),
+            },
+            Self::Hull { half_extents } => ShadowProxyKey::Hull(bits3(half_extents)),
+            Self::Car {
+                hull,
+                wheel_radius,
+                wheel_half_width,
+                hubs,
+            } => ShadowProxyKey::Car {
+                hull: bits3(hull),
+                wheel_radius: wheel_radius.to_bits(),
+                wheel_half_width: wheel_half_width.to_bits(),
+                hubs: hubs.map(bits3),
+            },
+        }
+    }
+    fn primitive(&self) -> Primitive {
+        match *self {
+            Self::Box { half_extents } => shape::box_half(half_extents.into()),
+            Self::Wheel { radius, half_width } => shape::cylinder_x(radius, half_width, 10),
+            Self::Hull { half_extents } => shape::hull(half_extents.into()),
+            Self::Car {
+                hull,
+                wheel_radius,
+                wheel_half_width,
+                hubs,
+            } => shape::car(
+                hull.into(),
+                wheel_radius,
+                wheel_half_width,
+                hubs.map(Vec3::from),
+            ),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ShadowProxyKey {
+    Box([u32; 3]),
+    Wheel { radius: u32, half_width: u32 },
+    Hull([u32; 3]),
+    Car {
+        hull: [u32; 3],
+        wheel_radius: u32,
+        wheel_half_width: u32,
+        hubs: [[u32; 3]; 4],
+    },
+}
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct InstanceData {
@@ -320,6 +417,8 @@ pub struct Renderer {
     empty_page_table: Buffer,
     pipelines: Vec<RenderPipeline>,
     models: HashMap<String, Model>,
+    shadow_caster_proxies: HashMap<String, ShadowProxyKey>,
+    shadow_proxy_models: HashMap<ShadowProxyKey, Model>,
     view_targets: HashMap<String, AssetTarget>,
     costs: Vec<ModelCost>,
     shadow: Shadow,
@@ -816,6 +915,8 @@ impl Renderer {
             last_instances: 0,
             last_triangles: 0,
             models: Default::default(),
+            shadow_caster_proxies: Default::default(),
+            shadow_proxy_models: Default::default(),
             view_targets: Default::default(),
             costs: Vec::new(),
             instances: buf,
@@ -853,27 +954,41 @@ impl Renderer {
             "sphere" => shape::sphere(),
             _ => return,
         };
+        let model = self.rigid_model(primitive);
+        self.models.insert(key.into(), model);
+    }
+    fn rigid_model(&self, primitive: Primitive) -> Model {
         let m = Material {
             metallic: 0.,
             ..Default::default()
         };
         let material = self.make_material(m, &HashMap::new(), &HashMap::new(), None);
         let mesh = upload(&self.device, primitive);
-        self.models.insert(
-            key.into(),
-            Model {
-                original_indices: true,
-                cost_slot: usize::MAX,
-                clusters: Vec::new(),
-                rigid_bounds: Default::default(),
-                texture_bytes: 0,
-                atlas: None,
-                saved_pages: HashMap::new(),
-                meshes: vec![mesh],
-                mats: vec![material],
-                skeleton: None,
-            },
-        );
+        Model {
+            original_indices: true,
+            cost_slot: usize::MAX,
+            clusters: Vec::new(),
+            rigid_bounds: Default::default(),
+            texture_bytes: 0,
+            atlas: None,
+            saved_pages: HashMap::new(),
+            meshes: vec![mesh],
+            mats: vec![material],
+            skeleton: None,
+        }
+    }
+    fn drop_unused_shadow_proxy_models(&mut self) {
+        self.shadow_proxy_models.retain(|key, _| {
+            self.shadow_caster_proxies
+                .values()
+                .any(|mapped| mapped == key)
+        });
+    }
+    fn ensure_shadow_proxy_model(&mut self, proxy: &ShadowCasterProxy, key: ShadowProxyKey) {
+        if !self.shadow_proxy_models.contains_key(&key) {
+            let model = self.rigid_model(proxy.primitive());
+            self.shadow_proxy_models.insert(key, model);
+        }
     }
     fn make_material(
         &self,
@@ -1483,6 +1598,42 @@ impl Renderer {
     pub fn set_near_shadow_radius(&mut self, radius: Option<f32>) {
         self.set_shadow_focus(radius, None);
     }
+    /// Replace near/far shadow casters for `entity_id` with a low-poly proxy.
+    /// The colour pass keeps the original mesh. `None` restores original casters.
+    /// Invalid input leaves the previous mapping intact. Defaults stay unchanged.
+    pub fn set_shadow_caster_proxy(
+        &mut self,
+        entity_id: &str,
+        proxy: Option<ShadowCasterProxy>,
+    ) -> Result<(), String> {
+        if entity_id.is_empty() {
+            return Err("shadow caster proxy requires a non-empty entity id".into());
+        }
+        match proxy {
+            Some(proxy) => {
+                proxy.validate()?;
+                let key = proxy.cache_key();
+                if self.shadow_caster_proxies.get(entity_id).copied() == Some(key) {
+                    return Ok(());
+                }
+                self.ensure_shadow_proxy_model(&proxy, key);
+                self.shadow_caster_proxies
+                    .insert(entity_id.to_string(), key);
+            }
+            None => {
+                if self.shadow_caster_proxies.remove(entity_id).is_none() {
+                    return Ok(());
+                }
+            }
+        }
+        self.drop_unused_shadow_proxy_models();
+        Ok(())
+    }
+    /// Drop every shadow caster proxy and release unused proxy meshes.
+    pub fn clear_shadow_caster_proxies(&mut self) {
+        self.shadow_caster_proxies.clear();
+        self.shadow_proxy_models.clear();
+    }
     /// Focus the near sun tile on the camera target. Optional world-space half
     /// extent bounds its depth fit for scenes with a distant backdrop. Choose
     /// enough room for tall off-camera casters. The far tile is unaffected.
@@ -1616,6 +1767,10 @@ impl Renderer {
             model.cost_slot=self.costs.len();
             self.costs.push(ModelCost::default());
         }
+        for model in self.shadow_proxy_models.values_mut() {
+            model.cost_slot = self.costs.len();
+            self.costs.push(ModelCost::default());
+        }
         self.crowd.begin(time);
         if self.crowd.grouped() {
             for e in frame.entities.iter().filter(|e| e.visible) {
@@ -1664,10 +1819,14 @@ impl Renderer {
                 .get(e.id.as_str())
                 .copied()
                 .unwrap_or(DIRECT_LIGHT_RECEIVER_MASK_ALL) as f32;
-            let fixed = self.shadow.enabled && model.original_indices
+            let proxy_key = self.shadow_caster_proxies.get(e.id.as_str()).copied();
+            let original_shadow = proxy_key.is_none();
+            let fixed = original_shadow && self.shadow.enabled && model.original_indices
                 && self.static_shadow.ids.contains(&e.id);
             let (mut forward_entity,mut shadow_entity)=(false,false);
+            let mut entity_casts_shadow = true;
             let mut append = |index: usize, matrix: Mat4, palette: usize, casts_shadow:bool, bounds:Option<(Vec3,Vec3)>| {
+                let casts_shadow = casts_shadow && original_shadow;
                 let mesh = &model.meshes[index];
                 let center = matrix.transform_point3(mesh.center);
                 // Transform the local bounding sphere into a conservative world-space box.
@@ -1732,6 +1891,7 @@ impl Renderer {
                     let poses = self.reaches.apply(&e.id, world, sk, poses);
                     (poses, casts_shadow)
                 };
+                entity_casts_shadow = casts_shadow;
                 self.points.record(&e.id, world, Some((poses, &sk.order)));
                 for &i in &sk.order {
                     if let Some(Some(cluster)) = model.clusters.get(i) {
@@ -1773,6 +1933,34 @@ impl Renderer {
             } else {
                 self.points.record(&e.id,world,None);
                 append(0, world, 0, true,None);
+            }
+            if let Some(key) = proxy_key.filter(|_| self.shadow.enabled && entity_casts_shadow) {
+                if let Some(proxy_model) = self.shadow_proxy_models.get(&key) {
+                    let mesh = &proxy_model.meshes[0];
+                    let center = world.transform_point3(mesh.center);
+                    let spread = (world.x_axis.truncate().abs()
+                        + world.y_axis.truncate().abs()
+                        + world.z_axis.truncate().abs())
+                        * mesh.radius;
+                    lo = lo.min(center - spread);
+                    hi = hi.max(center + spread);
+                    shadow_entity = proxy_model.mats[mesh.mat].mode < 2;
+                    draws.push(Draw {
+                        static_shadow: proxy_model.original_indices
+                            && self.static_shadow.ids.contains(&e.id)
+                            && proxy_model.mats[mesh.mat].opaque_depth,
+                        atlas,
+                        direct_light_mask,
+                        model: proxy_model,
+                        mesh: 0,
+                        matrix: world,
+                        color: e.color,
+                        depth: (center - eye).dot(dir),
+                        palette: 0,
+                        visible: false,
+                        casts_shadow: true,
+                    });
+                }
             }
             let cost=&mut self.costs[model.cost_slot];
             cost.forward.entities+=usize::from(forward_entity);

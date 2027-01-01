@@ -8,6 +8,10 @@ const DZ: f32 = -SUNLIGHT[2] / SUNLIGHT[1];
 #[cfg(test)]
 const GRID: usize = 337 * 193;
 const COLOR: [f32; 3] = [0.014, 0.012, 0.023];
+/// Occupied fraction of the shared `shadow-car` mask along local X and Z.
+const CAR_MASK: [f32; 2] = [0.76, 0.78];
+const UNDERBODY_OPACITY: f32 = 0.46;
+const CONTACT_OPACITY: f32 = 0.38;
 
 fn hypot2(x: f32, y: f32) -> f32 {
     (x * x + y * y).sqrt()
@@ -115,6 +119,58 @@ fn place(
     )
 }
 
+fn chassis_yaw(poses: &[f32; 41]) -> f32 {
+    (-poses[35]).atan2(-poses[37])
+}
+
+/// Heading of the tyre contact. The axle stays put while the wheel spins.
+fn tyre_yaw(poses: &[f32; 41], k: usize, fallback: f32) -> f32 {
+    let [a, b, c, d] = [poses[k + 3], poses[k + 4], poses[k + 5], poses[k + 6]];
+    if a * a + b * b + c * c + d * d < 1e-8 {
+        return fallback;
+    }
+    let axle_x = 1.0 - 2.0 * (b * b + c * c);
+    let axle_z = 2.0 * (a * c - b * d);
+    if hypot2(axle_x, axle_z) < 1e-4 {
+        fallback
+    } else {
+        (-axle_z).atan2(axle_x)
+    }
+}
+
+fn wheel_gap(poses: &[f32; 41], k: usize, radius: f32, terrain: HeightField<'_>) -> f32 {
+    (poses[k + 1] - radius - ground_at(terrain, poses[k], poses[k + 2])).max(0.0)
+}
+
+fn mask_scale(width: f32, depth: f32) -> [f32; 2] {
+    [width / CAR_MASK[0], depth / CAR_MASK[1]]
+}
+
+fn contact_patch(
+    id: String,
+    terrain: HeightField<'_>,
+    x: f32,
+    z: f32,
+    yaw: f32,
+    width: f32,
+    depth: f32,
+    opacity: f32,
+) -> Entity {
+    let [scale_x, scale_z] = mask_scale(width, depth);
+    place(
+        id,
+        "shadow-car",
+        terrain,
+        x,
+        z,
+        yaw,
+        scale_x,
+        scale_z,
+        opacity,
+        true,
+    )
+}
+
 // Match the atlas transition. Keep the small contact patch throughout, and
 // restore the ground projection only as the distant tile takes over.
 fn projected_weight(p: [f32; 3], focus: Option<([f32; 3], f32)>) -> f32 {
@@ -138,7 +194,7 @@ pub fn car(
     eye: [f32; 3],
     tires: bool,
 ) {
-    let yaw = (-poses[35]).atan2(-poses[37]);
+    let yaw = chassis_yaw(poses);
     let [width, length, offset, radius] = size;
     let x = poses[0] + offset * yaw.sin();
     let z = poses[2] + offset * yaw.cos();
@@ -151,6 +207,10 @@ pub fn car(
     let sun_opacity = ((if shadows { 0.64 } else { 0.75 }) / (1.0 + gap * 0.5))
         * projected_weight([poses[0], poses[1], poses[2]], focus);
     if sun_opacity > 0.0 {
+        let [scale_x, scale_z] = mask_scale(
+            (width + cross * 0.92) * spread,
+            (length + along * 0.8) * spread,
+        );
         out.push(place(
             format!("{prefix}shade"),
             "shadow-car",
@@ -158,12 +218,14 @@ pub fn car(
             x + DX * elevation,
             z + DZ * elevation,
             yaw,
-            ((width + cross * 0.92) * spread) / 0.76,
-            ((length + along * 0.8) * spread) / 0.78,
+            scale_x,
+            scale_z,
             sun_opacity,
             false,
         ));
     }
+    // Soft chassis occlusion stays under the cabin and eases out with lift.
+    let [under_x, under_z] = mask_scale(width * 1.18, length * 1.08);
     out.push(place(
         format!("{prefix}underbody"),
         "shadow-car",
@@ -171,9 +233,9 @@ pub fn car(
         x,
         z,
         yaw,
-        width * 1.48,
-        length * 1.28,
-        0.93 * (-gap * 3.2).exp(),
+        under_x,
+        under_z,
+        UNDERBODY_OPACITY * (-gap * 2.6).exp(),
         true,
     ));
     if !tires {
@@ -190,26 +252,20 @@ pub fn car(
         let k = (i + 1) * 7;
         let x = poses[k];
         let z = poses[k + 2];
-        let gap = (poses[k + 1] - radius - ground_at(terrain, x, z)).max(0.0);
-        if gap > 0.42 {
+        let gap = wheel_gap(poses, k, radius, terrain);
+        let opacity = CONTACT_OPACITY * fade * (-gap * 8.0).exp();
+        if opacity < 1.0 / 255.0 {
             continue;
         }
-        let a = poses[k + 3];
-        let b = poses[k + 4];
-        let c = poses[k + 5];
-        let d = poses[k + 6];
-        let yaw = (2.0 * (b * d - a * c)).atan2(1.0 - 2.0 * (b * b + c * c));
-        out.push(place(
+        out.push(contact_patch(
             format!("{prefix}tire-shadow-{i}"),
-            "shadow-disc",
             terrain,
             x,
             z,
-            yaw,
-            radius * 1.88,
-            radius * 2.55,
-            fade * (-gap * 9.0).exp(),
-            true,
+            tyre_yaw(poses, k, yaw),
+            radius * 0.72,
+            radius * 1.78,
+            opacity,
         ));
     }
 }
@@ -226,39 +282,47 @@ pub fn car_overhead(
     shadows: bool,
     focus: Option<([f32; 3], f32)>,
 ) {
-    let yaw = (-poses[35]).atan2(-poses[37]);
+    let yaw = chassis_yaw(poses);
     let (sin, cos) = yaw.sin_cos();
     let [width, length, offset, radius] = size;
     let x = poses[0] + offset * sin;
     let z = poses[2] + offset * cos;
     let y = (poses[1] - ground_at(terrain, x, z)).max(0.);
+    let chassis_gap = (y - 0.56).max(0.);
+    let [under_x, under_z] = mask_scale(width * 1.18, length * 1.08);
+    out.push(place(
+        format!("{prefix}underbody"),
+        "shadow-car",
+        terrain,
+        x,
+        z,
+        yaw,
+        under_x,
+        under_z,
+        UNDERBODY_OPACITY * (-chassis_gap * 2.6).exp(),
+        true,
+    ));
     let mut clearance = 0.;
     for (name, k) in [("front", 7), ("rear", 21)] {
-        let hub_gap =
-            |i: usize| (poses[i + 1] - radius - ground_at(terrain, poses[i], poses[i + 2])).max(0.);
-        let gap = (hub_gap(k) + hub_gap(k + 7)) * 0.5;
+        let gap =
+            (wheel_gap(poses, k, radius, terrain) + wheel_gap(poses, k + 7, radius, terrain)) * 0.5;
         clearance += gap * 0.5;
-        let opacity = 0.88 * (-gap * 5.).exp();
+        let opacity = CONTACT_OPACITY * (-gap * 5.).exp();
         if opacity < 1. / 255. {
             continue;
         }
-        // Keep the soft centre between the axle and the cabin. Each end
-        // samples the local bank independently, including on crests.
+        // One tapered band sits on the axle. Each end samples its own bank.
         let axle_x = (poses[k] + poses[k + 7]) * 0.5;
         let axle_z = (poses[k + 2] + poses[k + 9]) * 0.5;
-        let along = ((axle_x - x) * sin + (axle_z - z) * cos).clamp(-length * 0.4, length * 0.4);
-        let center = 0.62 * along;
-        out.push(place(
+        out.push(contact_patch(
             format!("{prefix}contact-{name}"),
-            "shadow-disc",
             terrain,
-            x + sin * center,
-            z + cos * center,
+            axle_x,
+            axle_z,
             yaw,
-            width * 1.53,
-            (length - 2. * center.abs()) * 1.32,
+            width * 1.08,
+            radius * 2.35,
             opacity,
-            true,
         ));
     }
     let weight = projected_weight([poses[0], poses[1], poses[2]], focus);
@@ -269,17 +333,19 @@ pub fn car_overhead(
         let spread = 1. + (clearance * 0.10).min(0.6);
         let across = (DX * cos - DZ * sin).abs();
         let along = (DX * sin + DZ * cos).abs();
+        let [scale_x, scale_z] = mask_scale(
+            (width + across * 0.92) * spread,
+            (length + along * 0.8) * spread,
+        );
         out.push(place(
             format!("{prefix}shade"),
-            // A common soft mask keeps axle contacts and the projection
-            // instanced even when transparent draws alternate in depth.
-            "shadow-disc",
+            "shadow-car",
             terrain,
             x + DX * height,
             z + DZ * height,
             yaw,
-            (width + across * radius * 2.) * spread / 0.71,
-            (length + along * radius * 2.) * spread / 0.71,
+            scale_x,
+            scale_z,
             weight * (if shadows { 0.52 } else { 0.64 }) / (1. + clearance * 0.5),
             false,
         ));
@@ -831,6 +897,149 @@ mod tests {
         flat[37] = 0.0;
         assert!(contact_boxes(&[(flat, [2.0, 4.0, 0.0, 0.3])]).is_empty());
     }
+
+    fn grounded_pose() -> [f32; 41] {
+        let mut p = pose();
+        p[1] = 0.56;
+        for i in 0..4 {
+            let k = (i + 1) * 7;
+            p[k] = if i % 2 == 0 { -0.72 } else { 0.72 };
+            p[k + 1] = 0.31;
+            p[k + 2] = if i < 2 { -1.25 } else { 1.25 };
+            p[k + 6] = 1.0;
+        }
+        p
+    }
+
+    fn by_id<'a>(out: &'a [Entity], id: &str) -> &'a Entity {
+        out.iter().find(|e| e.id == id).unwrap()
+    }
+
+    #[test]
+    fn car_contacts_use_narrow_tapered_shadow_car_patches() {
+        let mut out = Vec::new();
+        car(
+            &mut out,
+            "c-",
+            &grounded_pose(),
+            [1.87, 4.1, 0.0, 0.31],
+            HeightField::default(),
+            true,
+            None,
+            [0.0, 2.0, 6.0],
+            true,
+        );
+        assert!(out
+            .iter()
+            .all(|e| e.asset.as_deref() != Some("shadow-disc")));
+        let under = by_id(&out, "c-underbody");
+        assert_eq!(under.asset.as_deref(), Some("shadow-car"));
+        assert!(under.color[3] < 0.5);
+        let shade = by_id(&out, "c-shade");
+        assert_eq!(shade.asset.as_deref(), Some("shadow-car"));
+        assert!(shade.position[0] > under.position[0]);
+        for i in 0..4 {
+            let patch = by_id(&out, &format!("c-tire-shadow-{i}"));
+            assert_eq!(patch.asset.as_deref(), Some("shadow-car"));
+            assert!(patch.scale[0] < patch.scale[2]);
+            assert!(patch.color[3] > 0.2 && patch.color[3] < 0.45);
+            close(patch.position[1], 0.063);
+        }
+    }
+
+    #[test]
+    fn tire_patches_ignore_spin_and_follow_axle_height_and_lift() {
+        let mut rest = grounded_pose();
+        let mut spun = rest;
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        for i in 0..4 {
+            let k = (i + 1) * 7;
+            spun[k + 3] = half;
+            spun[k + 6] = half;
+        }
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        car(
+            &mut a,
+            "",
+            &rest,
+            [1.87, 4.1, 0.0, 0.31],
+            HeightField::default(),
+            true,
+            None,
+            [0.0, 2.0, 6.0],
+            true,
+        );
+        car(
+            &mut b,
+            "",
+            &spun,
+            [1.87, 4.1, 0.0, 0.31],
+            HeightField::default(),
+            true,
+            None,
+            [0.0, 2.0, 6.0],
+            true,
+        );
+        for i in 0..4 {
+            let id = format!("tire-shadow-{i}");
+            let left = by_id(&a, &id);
+            let right = by_id(&b, &id);
+            assert_eq!(left.rotation, right.rotation);
+            assert_eq!(left.scale, right.scale);
+            close(left.position[0], right.position[0]);
+            close(left.position[2], right.position[2]);
+        }
+        let grid = vec![40u8; GRID];
+        for i in 0..4 {
+            rest[(i + 1) * 7 + 1] = 0.71;
+        }
+        rest[8] = 0.71 + 0.45;
+        a.clear();
+        car(
+            &mut a,
+            "",
+            &rest,
+            [1.87, 4.1, 0.0, 0.31],
+            HeightField {
+                samples: &grid,
+                columns: 337,
+            },
+            true,
+            None,
+            [0.0, 2.0, 6.0],
+            true,
+        );
+        let planted = by_id(&a, "tire-shadow-1");
+        close(planted.position[1], 0.4 + 0.063);
+        let lifted = a.iter().find(|e| e.id == "tire-shadow-0");
+        assert!(lifted.map_or(true, |e| e.color[3] < planted.color[3] * 0.2));
+    }
+
+    #[test]
+    fn underbody_occlusion_softens_continuously_as_the_chassis_lifts() {
+        let mut p = grounded_pose();
+        let mut previous = 1.0;
+        for lift in [0.0, 0.12, 0.28, 0.55, 1.1] {
+            p[1] = 0.56 + lift;
+            let mut out = Vec::new();
+            car(
+                &mut out,
+                "",
+                &p,
+                [1.87, 4.1, 0.0, 0.31],
+                HeightField::default(),
+                true,
+                None,
+                [0.0, 2.0, 6.0],
+                false,
+            );
+            let opacity = by_id(&out, "underbody").color[3];
+            assert!(opacity <= previous);
+            previous = opacity;
+        }
+        assert!(previous < 0.04);
+    }
 }
 
 #[test]
@@ -853,9 +1062,13 @@ fn overhead_contacts_follow_each_axle_and_yield_to_the_atlas() {
         true,
         Some(([0.; 3], 24.)),
     );
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].id, "a-contact-front");
-    assert!(out[0].position[2] < 0.);
+    assert_eq!(
+        out.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        ["a-underbody", "a-contact-front"]
+    );
+    assert_eq!(out[1].asset.as_deref(), Some("shadow-car"));
+    assert!(out[1].position[2] < 0.);
+    assert!(out[1].scale[2] < out[1].scale[0]);
     p[22] = 0.3;
     p[29] = 0.3;
     out.clear();
@@ -868,9 +1081,14 @@ fn overhead_contacts_follow_each_axle_and_yield_to_the_atlas() {
         false,
         None,
     );
-    assert_eq!(out.len(), 3);
-    assert!(out[1].position[2] > 0.);
-    assert!(out[2].position[0] > 0. && out[2].position[2] < 0.);
+    assert_eq!(out.len(), 4);
+    assert_eq!(out[2].id, "a-contact-rear");
+    assert!(out[2].position[2] > 0.);
+    assert_eq!(out[3].asset.as_deref(), Some("shadow-car"));
+    assert!(out[3].position[0] > 0. && out[3].position[2] < 0.);
+    assert!(out
+        .iter()
+        .all(|e| e.asset.as_deref() != Some("shadow-disc")));
 }
 
 #[test]
@@ -889,13 +1107,17 @@ fn overhead_cascade_fade_changes_only_the_sun_projection() {
             true,
             Some(([distance, 0., 0.], 52.)),
         );
-        assert_eq!(out[0].id, "contact-front");
-        assert_eq!(out[1].id, "contact-rear");
-        assert_eq!(out[0].color[3], 0.88);
-        let opacity = out.get(2).map_or(0., |shade| shade.color[3]);
+        assert_eq!(out[0].id, "underbody");
+        assert_eq!(out[1].id, "contact-front");
+        assert_eq!(out[2].id, "contact-rear");
+        assert_eq!(out[1].color[3], CONTACT_OPACITY);
+        let opacity = out
+            .iter()
+            .find(|e| e.id == "shade")
+            .map_or(0., |shade| shade.color[3]);
         assert!(opacity >= previous);
         if distance <= 44. {
-            assert_eq!(out.len(), 2);
+            assert_eq!(out.len(), 3);
         }
         if distance >= 52. {
             assert_eq!(opacity, 0.52);

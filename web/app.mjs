@@ -20,9 +20,13 @@
 // replaced and WebGL2 is opened on the fresh element. The canvas backing store
 // follows the real devicePixelRatio, including values above 2 or below 1, and
 // shrinks both axes together only when needed to stay within
-// host.max_texture_size(). Frames use requestAnimationFrame only when
-// Browser.frame returns true, or when input, resize or an asset delivery
-// arrives.
+// host.max_texture_size(). Optional canvas data-max-dpr caps that ratio;
+// pointer and touch stay in CSS pixels. Optional canvas data-fps="30" or
+// data-fps="60" paces drawing on requestAnimationFrame deadlines. Absent
+// attributes keep native refresh and devicePixelRatio. Frames use
+// requestAnimationFrame only when Browser.frame returns true, when a paced
+// draw is still waiting for its deadline, or when input, resize or an asset
+// delivery arrives. Idle sessions schedule no frames and no timers.
 
 const AUDIO_RATE = 48000;
 const AUDIO_FRAMES = 2048;
@@ -356,6 +360,50 @@ function canvasPoint(canvas, event) {
   return [event.clientX - rect.left, event.clientY - rect.top];
 }
 
+function canvasAttr(canvas, dataKey, attr) {
+  const fromData = canvas?.dataset?.[dataKey];
+  if (fromData != null && fromData !== "") return fromData;
+  try {
+    return canvas?.getAttribute?.(attr) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Read at the start of run. The game sets data-fps and data-max-dpr on the canvas first.
+export function readCanvasRenderCaps(canvas) {
+  const fps = Number(canvasAttr(canvas, "fps", "data-fps"));
+  const maxDpr = Number(canvasAttr(canvas, "maxDpr", "data-max-dpr"));
+  return {
+    fps: fps === 30 || fps === 60 ? fps : 0,
+    maxDpr: Number.isFinite(maxDpr) && maxDpr > 0 ? maxDpr : Infinity,
+  };
+}
+
+// Fractional rAF deadlines. A 60 Hz display keeps 60, a 30 cap stays on 30,
+// and sub-millisecond timestamp jitter does not drop 60 to 30 or 30 to 20.
+export function createFrameDeadline(fps = 0) {
+  const cap = fps === 30 || fps === 60 ? fps : 0;
+  let next = -Infinity;
+  return {
+    get fps() {
+      return cap;
+    },
+    due(now) {
+      if (!cap) return true;
+      if (!Number.isFinite(now)) return true;
+      if (now + 1 < next) return false;
+      const period = 1000 / cap;
+      if (now - next >= period) next = now;
+      next += period;
+      return true;
+    },
+    reset() {
+      next = -Infinity;
+    },
+  };
+}
+
 function modifiers(host, event) {
   host.set_modifiers(!!event.altKey, !!event.ctrlKey, !!event.shiftKey, !!event.metaKey);
 }
@@ -449,6 +497,9 @@ export async function run(open, canvas, options = {}) {
     showError(canvas, "Could not read checkpoint: " + (error?.message || error));
     throw error;
   }
+
+  const { fps: fpsCap, maxDpr } = readCanvasRenderCaps(canvas);
+  const deadline = createFrameDeadline(fpsCap);
 
   let disposed = false;
   let paused = false;
@@ -552,9 +603,12 @@ export async function run(open, canvas, options = {}) {
 
   let dprMedia = null;
   let lastDpr = 0;
-  function deviceRatio() {
+  function nativeRatio() {
     const value = window.devicePixelRatio;
     return Number.isFinite(value) && value > 0 ? value : 1;
+  }
+  function deviceRatio() {
+    return Math.min(nativeRatio(), maxDpr);
   }
   function disarmDprWatch() {
     if (!dprMedia) return;
@@ -569,7 +623,7 @@ export async function run(open, canvas, options = {}) {
   function armDprWatch() {
     disarmDprWatch();
     if (disposed || typeof matchMedia !== "function") return;
-    dprMedia = matchMedia("(resolution: " + deviceRatio() + "dppx)");
+    dprMedia = matchMedia("(resolution: " + nativeRatio() + "dppx)");
     dprMedia.addEventListener("change", onDprChange);
   }
   function resize() {
@@ -813,11 +867,16 @@ export async function run(open, canvas, options = {}) {
     pumpAudio();
   }
 
-  function tick() {
+  function tick(stamp) {
     raf = 0;
     if (disposed || paused || !host) return;
     if (drawing) {
       queued = true;
+      return;
+    }
+    const pacedAt = Number.isFinite(stamp) ? stamp : performance.now();
+    if (!deadline.due(pacedAt)) {
+      requestFrame();
       return;
     }
     drawing = true;
@@ -1202,6 +1261,7 @@ export async function run(open, canvas, options = {}) {
             resumeAudio();
           }
         }
+        deadline.reset();
         syncMotion();
         requestFrame();
       }

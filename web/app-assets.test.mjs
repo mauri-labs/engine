@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {gzipSync} from 'node:zlib'
-import {readAsset, run} from './app.mjs'
+import {createFrameDeadline, readAsset, readCanvasRenderCaps, run} from './app.mjs'
 
 const flush = async (n = 8) => {
   for (let i = 0; i < n; i++) await Promise.resolve()
@@ -44,6 +44,7 @@ function installBrowser(t) {
     width: 64,
     height: 64,
     style: {},
+    dataset: {},
     parentElement: null,
     parentNode: null,
     getBoundingClientRect: () => ({width: 64, height: 64, left: 0, top: 0}),
@@ -52,6 +53,11 @@ function installBrowser(t) {
     removeEventListener() {},
     setPointerCapture() {},
     cloneNode() { return canvas },
+    getAttribute(name) {
+      if (name === 'data-fps') return canvas.dataset.fps ?? null
+      if (name === 'data-max-dpr') return canvas.dataset.maxDpr ?? null
+      return null
+    },
   }
   const document = {
     visibilityState: 'visible',
@@ -98,7 +104,7 @@ function installBrowser(t) {
       raf.push(cb)
       return raf.length
     },
-    cancelAnimationFrame() {},
+    cancelAnimationFrame() { raf.length = 0 },
     getComputedStyle: () => ({getPropertyValue: () => ''}),
     ResizeObserver: class {
       observe() {}
@@ -127,7 +133,13 @@ function installBrowser(t) {
     }
   }
 
-  return {canvas, pumpFrames, raf}
+  function fire(target, type, event) {
+    for (const [kind, name, handler] of listeners) {
+      if (kind === target && name === type) handler(event)
+    }
+  }
+
+  return {canvas, pumpFrames, raf, fire, window}
 }
 
 function mockHost(queue = []) {
@@ -141,14 +153,17 @@ function mockHost(queue = []) {
     open_saves() {},
     max_texture_size() { return 4096 },
     safe_area() {},
-    resize() {},
+    resizes: [],
+    resize(width, height, dpr) { host.resizes.push([width, height, dpr]) },
+    frames: [],
+    pointers: [],
     focus() {},
     blur() {},
     mute() {},
     set_paused() {},
     set_modifiers() {},
     key() {},
-    pointer_button() {},
+    pointer_button(x, y, button, pressed) { host.pointers.push({x, y, button, pressed}) },
     pointer_moved() {},
     pointer_gone() {},
     scroll() {},
@@ -158,7 +173,7 @@ function mockHost(queue = []) {
     set_gravity() {},
     audio_active() { return false },
     render_audio() {},
-    frame() { return false },
+    frame(now) { host.frames.push(now); return false },
     take_checkpoint() { return null },
     take_events() { return '[]' },
     take_error() { return null },
@@ -473,6 +488,114 @@ test('readAsset rejects oversized declared bodies before reading', async () => {
     /./,
   )
   assert.equal(read, 0)
+})
+
+test('canvas render caps read data-fps 30 or 60 and optional max dpr', () => {
+  assert.deepEqual(readCanvasRenderCaps({dataset: {}}), {fps: 0, maxDpr: Infinity})
+  assert.deepEqual(readCanvasRenderCaps({dataset: {fps: '30', maxDpr: '1.25'}}), {fps: 30, maxDpr: 1.25})
+  assert.deepEqual(readCanvasRenderCaps({dataset: {fps: '60'}}), {fps: 60, maxDpr: Infinity})
+  assert.deepEqual(readCanvasRenderCaps({getAttribute: name => name === 'data-fps' ? '30' : name === 'data-max-dpr' ? '1.25' : null}), {fps: 30, maxDpr: 1.25})
+  assert.equal(readCanvasRenderCaps({dataset: {fps: '20'}}).fps, 0)
+  assert.equal(readCanvasRenderCaps({dataset: {maxDpr: '0'}}).maxDpr, Infinity)
+})
+
+test('frame deadline keeps 30 and 60 without 60 to 30 or 30 to 20 jitter', () => {
+  for (const hz of [60, 90, 120, 144]) {
+    for (const fps of [30, 60]) {
+      const gate = createFrameDeadline(fps)
+      let count = 0
+      for (let i = 0; i < hz * 10; i++) {
+        if (gate.due(Math.round(i * 1000 / hz))) count++
+      }
+      assert.equal(count, fps * 10, JSON.stringify({hz, fps, count}))
+    }
+  }
+  const uncapped = createFrameDeadline(0)
+  assert.equal(uncapped.due(0), true)
+  assert.equal(uncapped.due(1), true)
+})
+
+async function assertFpsCap(t, fps) {
+  const host = mockHost()
+  let drawing = true
+  host.frame = (now) => {
+    host.frames.push(now)
+    return drawing
+  }
+  const env = installBrowser(t)
+  env.canvas.dataset.fps = String(fps)
+  const session = await run(async () => host, env.canvas)
+  const wallBefore = performance.now() / 1000
+  for (let i = 0; i < 60; i++) {
+    const stamp = Math.round(i * 1000 / 60)
+    const batch = env.raf.splice(0)
+    for (const cb of batch) cb(stamp)
+    await flush()
+  }
+  const wallAfter = performance.now() / 1000
+  assert.equal(host.frames.length, fps, 'fps ' + fps + ' draws per second on 60 Hz')
+  for (let i = 0; i < host.frames.length; i++) {
+    if (i) assert.ok(host.frames[i] >= host.frames[i - 1], 'simulation time must not go backwards')
+    assert.ok(host.frames[i] >= wallBefore - 0.05 && host.frames[i] <= wallAfter + 0.05, 'simulation uses wall time')
+  }
+  drawing = false
+  for (let i = 60; i < 70; i++) {
+    const batch = env.raf.splice(0)
+    for (const cb of batch) cb(Math.round(i * 1000 / 60))
+    await flush()
+  }
+  assert.equal(env.raf.length, 0, 'idle must not keep requesting frames')
+  const idle = host.frames.length
+  env.fire('canvas', 'pointerdown', {
+    pointerType: 'mouse', pointerId: 1, button: 0, clientX: 10, clientY: 12,
+    altKey: false, ctrlKey: false, shiftKey: false, metaKey: false,
+  })
+  assert.equal(host.pointers.at(-1)?.x, 10)
+  assert.equal(host.pointers.at(-1)?.y, 12)
+  assert.ok(env.raf.length > 0, 'input still wakes a frame')
+  for (let i = 70; i < 80; i++) {
+    const batch = env.raf.splice(0)
+    for (const cb of batch) cb(Math.round(i * 1000 / 60))
+    await flush()
+    if (!env.raf.length) break
+  }
+  assert.ok(host.frames.length > idle)
+  session.dispose()
+  assert.equal(env.raf.length, 0)
+}
+
+test('data-fps 30 paces drawing on rAF, keeps wall time, and stays idle without polling', async (t) => {
+  await assertFpsCap(t, 30)
+})
+
+test('data-fps 60 paces drawing on rAF, keeps wall time, and stays idle without polling', async (t) => {
+  await assertFpsCap(t, 60)
+})
+
+test('data-max-dpr=1.25 limits canvas ratio and keeps CSS input coords', async (t) => {
+  const host = mockHost()
+  const env = installBrowser(t)
+  env.window.devicePixelRatio = 2
+  env.canvas.dataset.maxDpr = '1.25'
+  const session = await run(async () => host, env.canvas)
+  await env.pumpFrames()
+  assert.deepEqual(host.resizes.at(-1), [80, 80, 1.25])
+  env.fire('canvas', 'pointerdown', {
+    pointerType: 'mouse', pointerId: 1, button: 0, clientX: 16, clientY: 20,
+    altKey: false, ctrlKey: false, shiftKey: false, metaKey: false,
+  })
+  assert.deepEqual(host.pointers.at(-1), {x: 16, y: 20, button: 0, pressed: true})
+  session.dispose()
+})
+
+test('absent canvas caps keep native devicePixelRatio', async (t) => {
+  const host = mockHost()
+  const env = installBrowser(t)
+  env.window.devicePixelRatio = 2
+  const session = await run(async () => host, env.canvas)
+  await env.pumpFrames()
+  assert.deepEqual(host.resizes.at(-1), [128, 128, 2])
+  session.dispose()
 })
 
 test('root inflate stays inside the same lifetime and late roots are ignored', async (t) => {
