@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use winit::{
     application::ApplicationHandler,
@@ -25,6 +25,64 @@ enum HostEvent {
         path: String,
         data: Result<Vec<u8>, String>,
     },
+}
+
+/// Native presentation limits chosen before the renderer starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DesktopGraphics {
+    /// `0` leaves the display uncapped. `30` and `60` pace redraws.
+    pub fps: u32,
+    /// Coverage samples requested from [`crate::render::Renderer::profiled`].
+    pub samples: u32,
+    /// Optional pixel-ratio cap. `None` keeps the window scale factor.
+    pub max_dpr: Option<f32>,
+}
+
+impl Default for DesktopGraphics {
+    fn default() -> Self {
+        Self {
+            fps: 0,
+            samples: 4,
+            max_dpr: None,
+        }
+    }
+}
+
+struct FrameClock {
+    fps: u32,
+    next: Option<Instant>,
+}
+
+impl FrameClock {
+    fn new(fps: u32) -> Self {
+        Self {
+            fps: if fps == 30 || fps == 60 { fps } else { 0 },
+            next: None,
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        if self.fps == 0 {
+            return true;
+        }
+        match self.next {
+            None => true,
+            Some(next) => now + Duration::from_millis(1) >= next,
+        }
+    }
+
+    fn advance(&mut self, now: Instant) {
+        if self.fps == 0 {
+            self.next = None;
+            return;
+        }
+        let period = Duration::from_secs_f64(1.0 / self.fps as f64);
+        let mut next = self.next.unwrap_or(now);
+        if now.saturating_duration_since(next) >= period {
+            next = now;
+        }
+        self.next = Some(next + period);
+    }
 }
 
 struct Host {
@@ -47,12 +105,41 @@ struct Host {
     clock: Instant,
     cursor: (f64, f64),
     again: bool,
+    pending_input: bool,
     occluded: bool,
     error: Option<String>,
+    graphics: DesktopGraphics,
+    pace: FrameClock,
 }
 
 /// Open a native window and run `game` until close or `--frames=N`.
 pub fn run(game: Box<dyn Game>, title: &str, id: &str, root: PathBuf) -> Result<(), String> {
+    run_desktop(game, title, id, root, |_, _| Ok(DesktopGraphics::default()))
+}
+
+/// Open a native window after choosing graphics from a validated guest session.
+pub fn run_with_graphics(
+    game: Box<dyn Game>,
+    title: &str,
+    id: &str,
+    root: PathBuf,
+    choose: impl FnOnce(&crate::SessionSaves) -> DesktopGraphics,
+) -> Result<(), String> {
+    run_desktop(game, title, id, root, move |game_id, checkpoint| {
+        choose_graphics(game_id, checkpoint, choose)
+    })
+}
+
+fn run_desktop<F>(
+    game: Box<dyn Game>,
+    title: &str,
+    id: &str,
+    root: PathBuf,
+    graphics: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str, Option<&str>) -> Result<DesktopGraphics, String>,
+{
     if id.is_empty() {
         return Err("Game id must be non-empty".into());
     }
@@ -60,6 +147,7 @@ pub fn run(game: Box<dyn Game>, title: &str, id: &str, root: PathBuf) -> Result<
     let (query, frames) = parse_args()?;
     let save_path = player_save_path(id)?;
     let checkpoint = engine_persistence::atomic::read(&save_path)?;
+    let graphics = graphics(game.game_id(), checkpoint.as_deref())?;
     // A bounded graphics smoke run owns no keyboard focus, Dock item or audio output.
     let hidden = frames.is_some() && query.get("hidden").is_some_and(|v| v == "1");
     let mut builder = EventLoop::<HostEvent>::with_user_event();
@@ -94,14 +182,79 @@ pub fn run(game: Box<dyn Game>, title: &str, id: &str, root: PathBuf) -> Result<
         clock: Instant::now(),
         cursor: (0.0, 0.0),
         again: true,
+        pending_input: false,
         occluded: false,
         error: None,
+        graphics,
+        pace: FrameClock::new(graphics.fps),
     };
     if frames == Some(0) {
         return Ok(());
     }
     event_loop.run_app(&mut host).map_err(|e| e.to_string())?;
     host.error.map_or(Ok(()), Err)
+}
+
+fn choose_graphics<F>(
+    game_id: &str,
+    checkpoint: Option<&str>,
+    choose: F,
+) -> Result<DesktopGraphics, String>
+where
+    F: FnOnce(&crate::SessionSaves) -> DesktopGraphics,
+{
+    let saves = crate::SessionSaves::open("guest", game_id, "local", "default", checkpoint)?;
+    validated_graphics(choose(&saves))
+}
+
+fn validated_graphics(graphics: DesktopGraphics) -> Result<DesktopGraphics, String> {
+    if !matches!(graphics.samples, 1 | 4) {
+        return Err("Expected 1 or 4 samples".into());
+    }
+    if !matches!(graphics.fps, 0 | 30 | 60) {
+        return Err("FPS must be 0, 30, or 60".into());
+    }
+    if let Some(dpr) = graphics.max_dpr {
+        if !(dpr.is_finite() && dpr > 0.0) {
+            return Err("Invalid max DPR".into());
+        }
+    }
+    Ok(graphics)
+}
+
+fn logical_pointer(x: f64, y: f64, native_scale: f64) -> (f64, f64) {
+    let scale = if native_scale.is_finite() && native_scale > 0.0 {
+        native_scale
+    } else {
+        1.0
+    };
+    (x / scale, y / scale)
+}
+
+fn wake_after_pace(again: bool, queued_input: bool) -> bool {
+    again || queued_input
+}
+
+fn display_extent(physical: [u32; 2], native_scale: f64, max_dpr: Option<f32>) -> ([u32; 2], f32) {
+    let native = if native_scale.is_finite() && native_scale > 0.0 {
+        native_scale as f32
+    } else {
+        1.0
+    };
+    match max_dpr {
+        Some(cap) if cap.is_finite() && cap > 0.0 && native > cap => {
+            let logical_w = physical[0] as f32 / native;
+            let logical_h = physical[1] as f32 / native;
+            (
+                [
+                    (logical_w * cap).round().max(1.0) as u32,
+                    (logical_h * cap).round().max(1.0) as u32,
+                ],
+                cap,
+            )
+        }
+        _ => (physical, native),
+    }
 }
 
 impl Host {
@@ -139,6 +292,68 @@ impl Host {
         }
     }
 
+    fn note_input(&mut self) {
+        self.pending_input = true;
+        self.again = true;
+        self.request_redraw();
+    }
+
+    fn queued_input(&self) -> bool {
+        self.pending_input
+            || self.player.as_ref().is_some_and(|player| {
+                !player.io.events.is_empty()
+                    || !player.io.pressed.is_empty()
+                    || player.io.focus_lost
+            })
+    }
+
+    fn defer_paced_frame(&self, el: &ActiveEventLoop) {
+        if let Some(deadline) = self.pace.next {
+            el.set_control_flow(ControlFlow::WaitUntil(deadline));
+        }
+    }
+
+    fn smoke(&self) -> bool {
+        self.frames.is_some_and(|limit| self.drawn < limit)
+    }
+
+    fn paced(&self) -> bool {
+        !self.smoke() && (self.graphics.fps == 30 || self.graphics.fps == 60)
+    }
+
+    fn native_scale(&self) -> f64 {
+        self.window
+            .as_ref()
+            .map(|w| w.scale_factor())
+            .unwrap_or(1.0)
+    }
+
+    fn present_extent(&self, physical: [u32; 2]) -> ([u32; 2], f32) {
+        display_extent(physical, self.native_scale(), self.graphics.max_dpr)
+    }
+
+    fn pump_audio(&mut self) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        if !self.hidden && player.io.audio_active && !player.io.muted && self.again && !self.occluded {
+            if self.audio_out.is_none() {
+                match DesktopOutput::open() {
+                    Ok(output) => self.audio_out = Some(output),
+                    Err(error) => {
+                        eprintln!("Audio: {error}");
+                        player.io.muted = true;
+                    }
+                }
+            }
+            if let Some(out) = self.audio_out.as_mut() {
+                out.pump(&mut player.io.audio, false);
+            }
+        } else if let Some(out) = self.audio_out.as_mut() {
+            out.stop();
+        }
+    }
+
     fn open(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
         let window = Arc::new(
             el.create_window(
@@ -162,14 +377,17 @@ impl Host {
             .create_surface(window.clone())
             .map_err(|e| e.to_string())?;
         let size = window.inner_size();
-        let width = size.width.max(1);
-        let height = size.height.max(1);
+        let ([width, height], _) = display_extent(
+            [size.width.max(1), size.height.max(1)],
+            window.scale_factor(),
+            self.graphics.max_dpr,
+        );
         let renderer = pollster::block_on(crate::render::Renderer::profiled(
             &instance,
             Some(&surface),
             width,
             height,
-            4,
+            self.graphics.samples,
             std::env::var("MAURI_GPU_TRACE").as_deref() == Ok("1")
                 || std::env::args().any(|arg| arg == "--gpuTrace=1"),
         ))?;
@@ -237,13 +455,7 @@ impl Host {
     }
 
     fn logical_pos(&self, x: f64, y: f64) -> (f64, f64) {
-        let scale = self
-            .window
-            .as_ref()
-            .map(|w| w.scale_factor())
-            .unwrap_or(1.0)
-            .max(f64::EPSILON);
-        (x / scale, y / scale)
+        logical_pointer(x, y, self.native_scale())
     }
 
     fn frame(&mut self, el: &ActiveEventLoop) {
@@ -255,12 +467,24 @@ impl Host {
             self.stop_audio();
             return;
         }
-        let smoke = self.frames.is_some_and(|limit| self.drawn < limit);
+        let smoke = self.smoke();
         if self.occluded && !smoke {
             self.again = false;
             self.stop_audio();
             return;
         }
+        let started = Instant::now();
+        if self.paced() && !self.pace.due(started) {
+            if wake_after_pace(self.again, self.queued_input()) {
+                self.again = true;
+            }
+            self.defer_paced_frame(el);
+            return;
+        }
+        let ([width, height], pixels_per_point) =
+            self.present_extent([size.width, size.height]);
+        let native = self.native_scale() as f32;
+        let cap_ui = self.graphics.max_dpr.is_some() && pixels_per_point + f32::EPSILON < native;
         let (Some(window), Some(surface), Some(player), Some(egui)) = (
             self.window.as_ref(),
             self.surface.as_ref(),
@@ -269,9 +493,14 @@ impl Host {
         ) else {
             return;
         };
-        let input = egui.take_egui_input(window);
+        let mut input = egui.take_egui_input(window);
+        if cap_ui {
+            if let Some(viewport) = input.viewports.get_mut(&crate::egui::ViewportId::ROOT) {
+                viewport.native_pixels_per_point = Some(pixels_per_point);
+            }
+        }
         let now = self.clock.elapsed().as_secs_f64();
-        match player.draw(surface, [size.width, size.height], now, input) {
+        match player.draw(surface, [width, height], now, input) {
             Ok(again) => {
                 self.again = again;
                 if player.io.query.contains_key("trace") {
@@ -287,35 +516,24 @@ impl Host {
                     }
                 }
                 player.io.events.clear();
-                if !self.hidden && player.io.audio_active && !player.io.muted && again && !self.occluded {
-                    if self.audio_out.is_none() {
-                        match DesktopOutput::open() {
-                            Ok(output) => self.audio_out = Some(output),
-                            Err(error) => {
-                                eprintln!("Audio: {error}");
-                                player.io.muted = true;
-                            }
-                        }
-                    }
-                    if let Some(out) = self.audio_out.as_mut() {
-                        out.pump(&mut player.io.audio, false);
-                    }
-                } else if let Some(out) = self.audio_out.as_mut() {
-                    out.stop();
-                }
+                self.pending_input = false;
+                self.pump_audio();
                 if let Err(error) = self.flush_save() {
                     self.fail(el, error);
                     return;
                 }
                 self.queue_reads();
                 self.drawn = self.drawn.saturating_add(1);
+                if self.paced() {
+                    self.pace.advance(started);
+                }
                 if self.frames.is_some_and(|limit| self.drawn >= limit) {
                     self.again = false;
                     self.audio_out = None;
                     el.exit();
                     return;
                 }
-                if self.again && !self.occluded {
+                if self.again && !self.occluded && !self.paced() {
                     self.request_redraw();
                 }
             }
@@ -340,8 +558,7 @@ impl ApplicationHandler<HostEvent> for Host {
                 if let Some(player) = self.player.as_mut() {
                     player.io.deliver(path, data);
                 }
-                self.again = true;
-                self.request_redraw();
+                self.note_input();
             }
         }
     }
@@ -368,8 +585,7 @@ impl ApplicationHandler<HostEvent> for Host {
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
                     if !self.occluded {
-                        self.again = true;
-                        self.request_redraw();
+                        self.note_input();
                     }
                 } else {
                     self.again = false;
@@ -385,8 +601,7 @@ impl ApplicationHandler<HostEvent> for Host {
                     self.again = false;
                     self.stop_audio();
                 } else {
-                    self.again = true;
-                    self.request_redraw();
+                    self.note_input();
                 }
             }
             WindowEvent::ScaleFactorChanged {
@@ -396,19 +611,16 @@ impl ApplicationHandler<HostEvent> for Host {
                 if let Some(window) = &self.window {
                     let _ = inner_size_writer.request_inner_size(window.inner_size());
                 }
-                self.again = true;
-                self.request_redraw();
+                self.note_input();
             }
             WindowEvent::Focused(false) if !self.hidden => {
                 if let Some(player) = self.player.as_mut() {
                     player.io.blur();
                 }
-                self.again = true;
-                self.request_redraw();
+                self.note_input();
             }
             WindowEvent::Focused(true) => {
-                self.again = true;
-                self.request_redraw();
+                self.note_input();
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -423,8 +635,7 @@ impl ApplicationHandler<HostEvent> for Host {
                             player.io.key(&name, false);
                         }
                     }
-                    self.again = true;
-                    self.request_redraw();
+                    self.note_input();
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -433,8 +644,7 @@ impl ApplicationHandler<HostEvent> for Host {
                 if !consumed {
                     self.pointer("move", x, y, None);
                 }
-                self.again = true;
-                self.request_redraw();
+                self.note_input();
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if !consumed {
@@ -446,13 +656,11 @@ impl ApplicationHandler<HostEvent> for Host {
                     };
                     self.pointer(phase, x, y, Some(mouse_button(button)));
                 }
-                self.again = true;
-                self.request_redraw();
+                self.note_input();
             }
             WindowEvent::MouseWheel { .. } => {
                 // egui-winit delivered the wheel event in RawInput.
-                self.again = true;
-                self.request_redraw();
+                self.note_input();
             }
             WindowEvent::Touch(touch) => {
                 if let Some(player) = self.player.as_mut() {
@@ -468,12 +676,10 @@ impl ApplicationHandler<HostEvent> for Host {
                     };
                     self.pointer(phase, x, y, Some(0));
                 }
-                self.again = true;
-                self.request_redraw();
+                self.note_input();
             }
             _ => {
-                self.again = true;
-                self.request_redraw();
+                self.note_input();
             }
         }
     }
@@ -490,10 +696,22 @@ impl ApplicationHandler<HostEvent> for Host {
         self.teardown();
     }
 
-    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        let smoke = self.frames.is_some_and(|limit| self.drawn < limit);
-        if (self.again && !self.occluded) || smoke {
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let smoke = self.smoke();
+        let pending = wake_after_pace(self.again, self.queued_input());
+        if (pending && !self.occluded) || smoke {
+            if self.paced() {
+                let now = Instant::now();
+                if !self.pace.due(now) {
+                    self.defer_paced_frame(el);
+                    self.pump_audio();
+                    return;
+                }
+                el.set_control_flow(ControlFlow::Wait);
+            }
             self.request_redraw();
+        } else if self.paced() {
+            el.set_control_flow(ControlFlow::Wait);
         }
     }
 }
@@ -564,5 +782,130 @@ fn mouse_button(button: MouseButton) -> u16 {
         MouseButton::Back => 3,
         MouseButton::Forward => 4,
         MouseButton::Other(id) => id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SaveKind;
+
+    #[test]
+    fn desktop_graphics_default_is_uncapped_four_samples() {
+        assert_eq!(
+            DesktopGraphics::default(),
+            DesktopGraphics {
+                fps: 0,
+                samples: 4,
+                max_dpr: None,
+            }
+        );
+    }
+
+    #[test]
+    fn desktop_choose_reads_validated_guest_session() {
+        let graphics = choose_graphics("studio.demo", None, |saves| {
+            assert_eq!(
+                saves.read(SaveKind::Settings, "graphics", 1).unwrap(),
+                None
+            );
+            DesktopGraphics {
+                fps: 30,
+                samples: 1,
+                max_dpr: Some(1.25),
+            }
+        })
+        .unwrap();
+        assert_eq!(graphics.fps, 30);
+        assert_eq!(graphics.samples, 1);
+        assert_eq!(graphics.max_dpr, Some(1.25));
+        assert!(choose_graphics("studio.demo", Some("not-json"), |_| {
+            DesktopGraphics::default()
+        })
+        .is_err());
+        assert!(validated_graphics(DesktopGraphics {
+            fps: 0,
+            samples: 2,
+            max_dpr: None,
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn desktop_eco_dpr_caps_surface_and_keeps_logical_size() {
+        assert_eq!(
+            display_extent([2560, 1440], 2.0, None),
+            ([2560, 1440], 2.0)
+        );
+        let (size, ppp) = display_extent([2560, 1440], 2.0, Some(1.25));
+        assert_eq!(size, [1600, 900]);
+        assert_eq!(ppp, 1.25);
+        assert_eq!(size[0] as f32 / ppp, 1280.0);
+        assert_eq!(size[1] as f32 / ppp, 720.0);
+        assert_eq!(
+            display_extent([1280, 720], 1.0, Some(1.25)),
+            ([1280, 720], 1.0)
+        );
+        assert_eq!(
+            display_extent([3840, 2160], 2.0, Some(1.25)).0,
+            [2400, 1350]
+        );
+        assert_eq!(
+            display_extent([1920, 1080], 1.5, Some(1.25)).0,
+            [1600, 900]
+        );
+        let (x, y) = logical_pointer(2560.0, 1440.0, 2.0);
+        assert_eq!((x, y), (1280.0, 720.0));
+        assert_eq!(size[0] as f32 / ppp, x as f32);
+        assert_eq!(size[1] as f32 / ppp, y as f32);
+        assert_eq!(logical_pointer(1280.0, 720.0, 2.0), (640.0, 360.0));
+        assert_eq!(logical_pointer(1920.0, 1080.0, 1.5), (1280.0, 720.0));
+    }
+
+    #[test]
+    fn desktop_paced_idle_keeps_queued_input() {
+        assert!(wake_after_pace(false, true));
+        assert!(wake_after_pace(true, false));
+        assert!(wake_after_pace(true, true));
+        assert!(!wake_after_pace(false, false));
+    }
+
+    #[test]
+    fn desktop_fps_deadline_paces_thirty_and_sixty_on_sixty_hz() {
+        for fps in [30_u32, 60] {
+            let mut pace = FrameClock::new(fps);
+            let start = Instant::now();
+            let mut draws = 0;
+            for tick in 0..60 {
+                let now = start + Duration::from_secs_f64(tick as f64 / 60.0);
+                if pace.due(now) {
+                    draws += 1;
+                    pace.advance(now);
+                }
+            }
+            assert_eq!(draws, fps, "fps {fps}");
+        }
+        let mut idle = FrameClock::new(0);
+        assert!(idle.due(Instant::now()));
+        idle.advance(Instant::now());
+        assert!(idle.next.is_none());
+    }
+
+    #[test]
+    fn desktop_frame_clock_advances_from_start_not_stall() {
+        let period = Duration::from_secs_f64(1.0 / 60.0);
+        let t0 = Instant::now();
+        let started = t0 + period;
+        let stalled = started + Duration::from_millis(20);
+        let mut from_start = FrameClock::new(60);
+        let mut after_stall = FrameClock::new(60);
+        from_start.advance(t0);
+        after_stall.advance(t0);
+        assert!(from_start.due(started));
+        from_start.advance(started);
+        after_stall.advance(stalled);
+        assert_eq!(from_start.next, Some(started + period));
+        assert!(from_start.due(started + period));
+        assert_eq!(after_stall.next, Some(stalled + period));
     }
 }

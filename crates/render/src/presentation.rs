@@ -2,19 +2,97 @@
 //! fullscreen triangle (only when scaling) and native-resolution UI together.
 use wgpu::*;
 
+const PRESENTATION_WGSL: &str = r#"
+struct Out {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+}
+@vertex fn fullscreen(@builtin(vertex_index) i: u32) -> Out {
+    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+    return Out(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));
+}
+@group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(1) var linear_sampler: sampler;
+@fragment fn upscale(v: Out) -> @location(0) vec4f {
+    return textureSample(scene, linear_sampler, v.uv);
+}
+fn luma(c: vec3f) -> f32 {
+    return dot(c, vec3f(0.299, 0.587, 0.114));
+}
+@fragment fn upscale_aa(v: Out) -> @location(0) vec4f {
+    let dim = vec2f(textureDimensions(scene));
+    let scene_px = 1.0 / dim;
+    let display_px = vec2f(abs(dpdx(v.uv.x)), abs(dpdy(v.uv.y)));
+    let px = max(scene_px, display_px);
+    let mid = textureSample(scene, linear_sampler, v.uv);
+    let n = textureSample(scene, linear_sampler, v.uv + vec2f(0.0, -px.y));
+    let s = textureSample(scene, linear_sampler, v.uv + vec2f(0.0, px.y));
+    let w = textureSample(scene, linear_sampler, v.uv + vec2f(-px.x, 0.0));
+    let e = textureSample(scene, linear_sampler, v.uv + vec2f(px.x, 0.0));
+    let lM = luma(mid.rgb);
+    let lN = luma(n.rgb);
+    let lS = luma(s.rgb);
+    let lW = luma(w.rgb);
+    let lE = luma(e.rgb);
+    let lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+    let lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+    let range = lMax - lMin;
+    if (range < max(0.0833, lMax * 0.166)) {
+        return mid;
+    }
+    let lNW = luma(textureSampleLevel(scene, linear_sampler, v.uv + vec2f(-px.x, -px.y), 0.0).rgb);
+    let lNE = luma(textureSampleLevel(scene, linear_sampler, v.uv + vec2f(px.x, -px.y), 0.0).rgb);
+    let lSW = luma(textureSampleLevel(scene, linear_sampler, v.uv + vec2f(-px.x, px.y), 0.0).rgb);
+    let lSE = luma(textureSampleLevel(scene, linear_sampler, v.uv + vec2f(px.x, px.y), 0.0).rgb);
+    let edge_h = abs(-2.0 * lW + lNW + lSW) + abs(-2.0 * lM + lN + lS) * 2.0 + abs(-2.0 * lE + lNE + lSE);
+    let edge_v = abs(-2.0 * lN + lNW + lNE) + abs(-2.0 * lM + lW + lE) * 2.0 + abs(-2.0 * lS + lSW + lSE);
+    let horiz = edge_h >= edge_v;
+    let lNeg = select(lW, lN, horiz);
+    let lPos = select(lE, lS, horiz);
+    let cNeg = select(w.rgb, n.rgb, horiz);
+    let cPos = select(e.rgb, s.rgb, horiz);
+    let gNeg = abs(lNeg - lM);
+    let gPos = abs(lPos - lM);
+    let useNeg = gNeg >= gPos;
+    let cEdge = select(cPos, cNeg, useNeg);
+    let step = select(vec2f(px.x, 0.0), vec2f(0.0, px.y), horiz);
+    let off = select(step, -step, useNeg);
+    let rgb = mix(mid.rgb, cEdge, 0.5);
+    let t1 = textureSampleLevel(scene, linear_sampler, v.uv + off * 0.5, 0.0).rgb;
+    let t2 = textureSampleLevel(scene, linear_sampler, v.uv - off * 0.5, 0.0).rgb;
+    return vec4f(mix(rgb, 0.5 * (t1 + t2), 0.25), mid.a);
+}
+"#;
+
 #[derive(Default)]
 pub(super) struct Presentation {
     scene: Option<SceneTarget>,
     pipeline: Option<RenderPipeline>,
+    edge_pipeline: Option<RenderPipeline>,
+    edge_smoothing: bool,
 }
 
 struct SceneTarget {
     size: [u32; 2],
     view: TextureView,
     binding: BindGroup,
+    edge: bool,
 }
 
 impl crate::Renderer {
+    /// Opt-in lightweight spatial edge AA for a 1× scene, applied at display
+    /// composite before the overlay. Disabled by default.
+    pub fn set_edge_smoothing(&mut self, enabled: bool) {
+        if self.presentation.edge_smoothing != enabled {
+            self.presentation.edge_smoothing = enabled;
+            self.presentation.scene = None;
+        }
+    }
+
+    fn edge_aa(&self) -> bool {
+        self.presentation.edge_smoothing && self.samples == 1
+    }
+
     pub(super) fn draw_display(
         &mut self,
         view: &TextureView,
@@ -22,7 +100,7 @@ impl crate::Renderer {
         time: f32,
         display: [u32; 2],
     ) -> Result<(), String> {
-        if display == [self.width, self.height] {
+        if display == [self.width, self.height] && !self.edge_aa() {
             self.presentation.scene = None;
             return self.draw(view, frame, time);
         }
@@ -66,20 +144,32 @@ impl crate::Renderer {
         overlay: impl FnOnce(&mut RenderPass<'ui>) -> Result<(), String>,
     ) -> Result<(), String> {
         let scene = [self.width, self.height];
-        let source = if scene == display {
+        let aa = self.edge_aa();
+        let blit = scene != display || aa;
+        let source = if !blit {
             self.presentation.scene = None;
             view.clone()
         } else {
-            let pipeline = self
-                .presentation
-                .pipeline
-                .get_or_insert_with(|| pipeline(&self.device, self.format));
+            let pipeline = if aa {
+                self.presentation
+                    .edge_pipeline
+                    .get_or_insert_with(|| edge_pipeline(&self.device, self.format))
+            } else {
+                self.presentation
+                    .pipeline
+                    .get_or_insert_with(|| pipeline(&self.device, self.format))
+            };
             let cache = &mut self.presentation.scene;
-            if cache.as_ref().is_some_and(|target| target.size != scene) {
+            if cache
+                .as_ref()
+                .is_some_and(|target| target.size != scene || target.edge != aa)
+            {
                 *cache = None;
             }
             cache
-                .get_or_insert_with(|| SceneTarget::new(&self.device, self.format, scene, pipeline))
+                .get_or_insert_with(|| {
+                    SceneTarget::new(&self.device, self.format, scene, pipeline, aa)
+                })
                 .view
                 .clone()
         };
@@ -105,10 +195,10 @@ impl crate::Renderer {
                         depth_slice: None,
                         resolve_target: None,
                         ops: Operations {
-                            load: if scene == display {
-                                LoadOp::Load
-                            } else {
+                            load: if blit {
                                 LoadOp::Clear(Color::TRANSPARENT)
+                            } else {
+                                LoadOp::Load
                             },
                             store: StoreOp::Store,
                         },
@@ -121,7 +211,11 @@ impl crate::Renderer {
                 })
                 .forget_lifetime();
             if let Some(target) = &self.presentation.scene {
-                pass.set_pipeline(self.presentation.pipeline.as_ref().unwrap());
+                pass.set_pipeline(if aa {
+                    self.presentation.edge_pipeline.as_ref().unwrap()
+                } else {
+                    self.presentation.pipeline.as_ref().unwrap()
+                });
                 pass.set_bind_group(0, &target.binding, &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -144,30 +238,17 @@ impl crate::Renderer {
     }
 }
 
-fn pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
-    let shader = device.create_shader_module(ShaderModuleDescriptor {
+fn shader_module(device: &Device) -> ShaderModule {
+    device.create_shader_module(ShaderModuleDescriptor {
         label: Some("Presentation"),
-        source: ShaderSource::Wgsl(
-            r#"
-struct Out {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
+        source: ShaderSource::Wgsl(PRESENTATION_WGSL.into()),
+    })
 }
-@vertex fn fullscreen(@builtin(vertex_index) i: u32) -> Out {
-    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-    return Out(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));
-}
-@group(0) @binding(0) var scene: texture_2d<f32>;
-@group(0) @binding(1) var linear_sampler: sampler;
-@fragment fn upscale(v: Out) -> @location(0) vec4f {
-    return textureSample(scene, linear_sampler, v.uv);
-}
-"#
-            .into(),
-        ),
-    });
+
+fn pipeline_with(device: &Device, format: TextureFormat, entry: &str, label: &str) -> RenderPipeline {
+    let shader = shader_module(device);
     device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some("Presentation"),
+        label: Some(label),
         layout: None,
         vertex: VertexState {
             module: &shader,
@@ -180,7 +261,7 @@ struct Out {
         multisample: Default::default(),
         fragment: Some(FragmentState {
             module: &shader,
-            entry_point: Some("upscale"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(format.into())],
         }),
@@ -188,12 +269,22 @@ struct Out {
         cache: None,
     })
 }
+
+fn pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
+    pipeline_with(device, format, "upscale", "Presentation")
+}
+
+fn edge_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
+    pipeline_with(device, format, "upscale_aa", "Presentation edge")
+}
+
 impl SceneTarget {
     fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         size: [u32; 2],
         pipeline: &RenderPipeline,
+        edge: bool,
     ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Presentation scene"),
@@ -212,6 +303,7 @@ impl SceneTarget {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             size,
+            edge,
             binding: device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Presentation scene"),
                 layout: &pipeline.get_bind_group_layout(0),
@@ -223,9 +315,17 @@ impl SceneTarget {
                     BindGroupEntry {
                         binding: 1,
                         resource: BindingResource::Sampler(&device.create_sampler(
-                            &SamplerDescriptor {
-                                mag_filter: FilterMode::Linear,
-                                ..Default::default()
+                            &if edge {
+                                SamplerDescriptor {
+                                    mag_filter: FilterMode::Linear,
+                                    min_filter: FilterMode::Linear,
+                                    ..Default::default()
+                                }
+                            } else {
+                                SamplerDescriptor {
+                                    mag_filter: FilterMode::Linear,
+                                    ..Default::default()
+                                }
                             },
                         )),
                     },
@@ -233,5 +333,301 @@ impl SceneTarget {
             }),
             view,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presentation_shader_keeps_passthrough_and_runtime_texel() {
+        assert!(PRESENTATION_WGSL.contains("@fragment fn upscale(v: Out)"));
+        assert!(PRESENTATION_WGSL.contains("return textureSample(scene, linear_sampler, v.uv);"));
+        assert!(PRESENTATION_WGSL.contains("@fragment fn upscale_aa(v: Out)"));
+        assert!(PRESENTATION_WGSL.contains("textureDimensions(scene)"));
+        assert!(!PRESENTATION_WGSL.contains("1920"));
+        assert!(!PRESENTATION_WGSL.contains("1080"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn metal_device() -> Option<(Device, Queue)> {
+        let instance = Instance::new(&InstanceDescriptor {
+            backends: Backends::METAL,
+            ..Default::default()
+        });
+        let adapter = instance
+            .request_adapter(&RequestAdapterOptions {
+                power_preference: PowerPreference::default(),
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            })
+            .await
+            .ok()?;
+        if adapter.get_info().backend != Backend::Metal {
+            return None;
+        }
+        adapter
+            .request_device(&DeviceDescriptor {
+                label: Some("presentation edge test"),
+                required_features: Features::empty(),
+                required_limits: Limits::downlevel_webgl2_defaults()
+                    .using_resolution(adapter.limits()),
+                ..Default::default()
+            })
+            .await
+            .ok()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn readback(
+        device: &Device,
+        queue: &Queue,
+        texture: &Texture,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let row_bytes = width * 4;
+        let pitch = row_bytes.div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("presentation readback"),
+            size: u64::from(pitch) * u64::from(height),
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("presentation readback"),
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(MapMode::Read, move |res| tx.send(res).unwrap());
+        device.poll(PollType::Wait).unwrap();
+        rx.recv().unwrap().unwrap();
+        let mapped = buffer.slice(..).get_mapped_range();
+        let mut out = Vec::with_capacity((row_bytes * height) as usize);
+        for row in mapped.chunks_exact(pitch as usize) {
+            out.extend_from_slice(&row[..row_bytes as usize]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        out
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn blit(
+        device: &Device,
+        queue: &Queue,
+        pipeline: &RenderPipeline,
+        source: &TextureView,
+        output: &TextureView,
+        linear_min: bool,
+    ) {
+        let sampler = device.create_sampler(&if linear_min {
+            SamplerDescriptor {
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..Default::default()
+            }
+        } else {
+            SamplerDescriptor {
+                mag_filter: FilterMode::Linear,
+                ..Default::default()
+            }
+        });
+        let bind = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("presentation test"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(source),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("presentation test"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("presentation test"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: output,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit(Some(encoder.finish()));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn presentation_edge_pipeline_softens_offscreen_on_metal() {
+        pollster::block_on(async {
+            let Some((device, queue)) = metal_device().await else {
+                return;
+            };
+            device.push_error_scope(ErrorFilter::Validation);
+            let format = TextureFormat::Rgba8Unorm;
+            let plain = pipeline(&device, format);
+            let edge = edge_pipeline(&device, format);
+            const W: u32 = 30;
+            const H: u32 = 18;
+            let size = Extent3d {
+                width: W,
+                height: H,
+                depth_or_array_layers: 1,
+            };
+            let source = device.create_texture(&TextureDescriptor {
+                label: Some("presentation source"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let mut pixels = Vec::with_capacity((W * H * 4) as usize);
+            for y in 0..H {
+                for x in 0..W {
+                    let on = x + y >= W;
+                    let v = if on { 255 } else { 0 };
+                    pixels.extend_from_slice(&[v, v, v, 255]);
+                }
+            }
+            queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture: &source,
+                    mip_level: 0,
+                    origin: Origin3d::ZERO,
+                    aspect: TextureAspect::All,
+                },
+                &pixels,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(W * 4),
+                    rows_per_image: None,
+                },
+                size,
+            );
+            let make_out = |label: &'static str| {
+                device.create_texture(&TextureDescriptor {
+                    label: Some(label),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                })
+            };
+            let scaled = device.create_texture(&TextureDescriptor {
+                label: Some("presentation scaled"),
+                size: Extent3d {
+                    width: W * 2,
+                    height: H * 2,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let src_view = source.create_view(&TextureViewDescriptor::default());
+            let passthrough = make_out("presentation passthrough");
+            let smoothed = make_out("presentation smoothed");
+            blit(
+                &device,
+                &queue,
+                &plain,
+                &src_view,
+                &passthrough.create_view(&TextureViewDescriptor::default()),
+                false,
+            );
+            blit(
+                &device,
+                &queue,
+                &edge,
+                &src_view,
+                &smoothed.create_view(&TextureViewDescriptor::default()),
+                true,
+            );
+            blit(
+                &device,
+                &queue,
+                &edge,
+                &src_view,
+                &scaled.create_view(&TextureViewDescriptor::default()),
+                true,
+            );
+            let a = readback(&device, &queue, &passthrough, W, H);
+            let b = readback(&device, &queue, &smoothed, W, H);
+            let c = readback(&device, &queue, &scaled, W * 2, H * 2);
+            if let Some(err) = device.pop_error_scope().await {
+                panic!("presentation pipeline validation: {err}");
+            }
+            let mut mid = 0u32;
+            let mut changed = 0u32;
+            for i in (0..a.len()).step_by(4) {
+                if a[i] > 8 && a[i] < 247 {
+                    mid += 1;
+                }
+                if a[i].abs_diff(b[i]) > 8 {
+                    changed += 1;
+                }
+            }
+            assert!(
+                changed > 0,
+                "FXAA-style composite should alter diagonal-edge pixels"
+            );
+            let mut scaled_mid = 0u32;
+            for px in c.chunks_exact(4) {
+                if px[0] > 8 && px[0] < 247 {
+                    scaled_mid += 1;
+                }
+            }
+            assert!(
+                scaled_mid > mid,
+                "equal-size and scaled display composites should both resolve"
+            );
+            let corner = (H as usize / 4 * W as usize + W as usize / 8) * 4;
+            assert!(a[corner] < 8 && b[corner] < 16);
+        });
     }
 }
